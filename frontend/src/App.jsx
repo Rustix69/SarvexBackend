@@ -77,7 +77,7 @@ const FILL_PAGE_LIMIT = 500
 const FILL_HISTORY_LIMIT = 600
 const API_REQUEST_TIMEOUT_MS = 15000
 const SCALAR_KIND = 2
-const MARKET_SECTIONS = ['Trending', 'Economics', 'Finance', 'Crypto', 'Commodities', 'Elections', 'Climate', 'Geopolitics / Shipping']
+const MARKET_SECTIONS = ['Trending', 'Economics', 'Finance', 'Crypto', 'Commodities', 'Climate', 'Geopolitics / Shipping']
 const HIDDEN_DEMO_MARKET_TICKERS = new Set([
   'DEMO-INDIA-GDP-Q2-26-7PCT',
   'RBI-JUN26-CUT25',
@@ -2855,7 +2855,7 @@ function contractSection(market) {
 
 function binaryCardCategory(market) {
   const section = contractSection(market)
-  return ['Economics', 'Finance', 'Crypto', 'Commodities', 'Elections', 'Climate', 'Geopolitics / Shipping'].includes(section)
+  return ['Economics', 'Finance', 'Crypto', 'Commodities', 'Climate', 'Geopolitics / Shipping'].includes(section)
     ? section
     : 'Other'
 }
