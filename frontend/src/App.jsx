@@ -3192,7 +3192,8 @@ function formatSettlementRule(value) {
     const values = Array.isArray(rule.yes_values) ? rule.yes_values.join(', ') : 'YES'
     return `Yes/No: ${values}`
   }
-  if (rule?.type === 'scalar_numeric') return 'Scalar numeric'
+  if (rule?.type === 'scalar_numeric') return 'Futures value'
+  if (rule?.type === 'binary_event') return 'Yes/No event'
   return rule?.type || 'Configured rule'
 }
 
