@@ -981,6 +981,7 @@ function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMar
           <button className={activeView === 'trade' ? 'nav-link active' : 'nav-link'} type="button" onClick={onTerminal}>Terminal</button>
           <button className={activeView === 'portfolio' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('portfolio')}>Portfolio</button>
           <button className={activeView === 'margin' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('margin')}>Margin</button>
+          <button className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('requests')}>Requests</button>
           <button className={activeView === 'trading-api' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('trading-api')}>Trading API</button>
         </nav>
       </div>
