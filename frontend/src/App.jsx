@@ -109,6 +109,7 @@ function viewFromPath(pathname) {
   if (pathname === '/margin') return 'margin'
   if (pathname === '/profile') return 'profile'
   if (pathname === '/trading-api') return 'trading-api'
+  if (pathname === '/requests') return 'requests'
   return 'markets' // /discover and anything unknown
 }
 
@@ -120,6 +121,7 @@ function pathForView(view) {
   if (view === 'profile') return '/profile'
   if (view === 'trading-api') return '/trading-api'
   if (view === 'trade') return '/terminal'
+  if (view === 'requests') return '/requests'
   return '/discover'
 }
 
@@ -907,6 +909,8 @@ function App() {
           onCancelOrder={handleCancelOrder}
           onSelectMarket={handleMarketSelect}
         />
+      ) : activeView === 'requests' ? (
+        <RequestsPage api={api} authed={authed} onLogin={openAuth} onSelect={handleMarketSelect} onBack={() => handleViewNav('markets')} />
       ) : activeView === 'margin' ? (
         <MarginPage margin={margin} authed={authed} />
       ) : activeView === 'health' ? (
@@ -931,6 +935,7 @@ function App() {
           api={api}
           authed={authed}
           onLogin={openAuth}
+          onOpenRequests={() => handleViewNav('requests')}
         />
       )}
       {authOpen ? <AuthDialog mode={authMode} busy={busy} error={error} onClose={() => setAuthOpen(false)} onModeChange={setAuthMode} onSubmit={authenticate} /> : null}
@@ -1389,13 +1394,59 @@ function DepartureBoard({ markets, fills, marketPrices, onSelect }) {
 const REQUEST_CATEGORIES = [['Economics', 'Econ'], ['Finance', 'Finance'], ['Crypto', 'Crypto'], ['Commodities', 'Commod'], ['Climate', 'Climate'], ['Geopolitics / Shipping', 'Geo']]
 const REQUEST_STATUS = { REQUESTED: 'Requested', UNDER_REVIEW: 'Under review', LISTED: 'Listed', DECLINED: 'Declined' }
 
-function RequestPanel({ api, authed, onLogin, onSelect }) {
+function RequestForm({ api, authed, onLogin, onCreated }) {
   const [question, setQuestion] = useState('')
   const [kind, setKind] = useState('BINARY')
   const [category, setCategory] = useState('Economics')
   const [source, setSource] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState({ tone: '', text: '' })
+
+  const submit = async (event) => {
+    event.preventDefault()
+    if (!authed) { onLogin('login'); return }
+    const text = question.trim()
+    if (text.length < 10) { setMessage({ tone: 'error', text: 'Write the question in at least 10 characters.' }); return }
+    setBusy(true)
+    setMessage({ tone: '', text: '' })
+    try {
+      const created = await api('/v1/market-requests', { method: 'POST', body: JSON.stringify({ question: text, kind, category, source: source.trim() || null }) })
+      setQuestion('')
+      setSource('')
+      setMessage({ tone: 'ok', text: `Request ${created.ref} received.` })
+      onCreated?.(created)
+    } catch (error) {
+      setMessage({ tone: 'error', text: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="req-form" onSubmit={submit}>
+      <label htmlFor="req-question">What do you want to trade?</label>
+      <div className="req-input"><span>REQ</span><span>&gt;</span>
+        <input id="req-question" type="text" maxLength={300} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="e.g. Will Brent settle above $90?" />
+      </div>
+      <div className="req-chips"><span>Type</span>
+        <button type="button" aria-pressed={kind === 'BINARY'} onClick={() => setKind('BINARY')}>Yes/No</button>
+        <button type="button" aria-pressed={kind === 'FUTURE'} onClick={() => setKind('FUTURE')}>Future</button>
+      </div>
+      <div className="req-chips"><span>On</span>
+        {REQUEST_CATEGORIES.map(([value, label]) => <button type="button" key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}
+      </div>
+      <div className="req-input small"><span>SRC</span>
+        <input type="text" maxLength={200} value={source} onChange={(event) => setSource(event.target.value)} placeholder="Source (optional), e.g. ICE Brent settlement" />
+      </div>
+      <div className="req-actions">
+        <button type="submit" className="req-submit" disabled={busy}>{authed ? (busy ? 'Sending…' : 'Submit request') : 'Log in to request'}</button>
+        {message.text ? <small className={`req-msg ${message.tone}`}>{message.text}</small> : <small>We name the source before it lists</small>}
+      </div>
+    </form>
+  )
+}
+
+function RequestPanel({ api, authed, onLogin, onSelect, onOpenRequests }) {
   const [requests, setRequests] = useState([])
 
   useEffect(() => {
@@ -1410,49 +1461,10 @@ function RequestPanel({ api, authed, onLogin, onSelect }) {
     return () => { cancelled = true }
   }, [api, authed])
 
-  const submit = async (event) => {
-    event.preventDefault()
-    if (!authed) { onLogin('login'); return }
-    const text = question.trim()
-    if (text.length < 10) { setMessage({ tone: 'error', text: 'Write the question in at least 10 characters.' }); return }
-    setBusy(true)
-    setMessage({ tone: '', text: '' })
-    try {
-      const created = await api('/v1/market-requests', { method: 'POST', body: JSON.stringify({ question: text, kind, category, source: source.trim() || null }) })
-      setRequests((current) => [created, ...current])
-      setQuestion('')
-      setSource('')
-      setMessage({ tone: 'ok', text: `Request ${created.ref} received.` })
-    } catch (error) {
-      setMessage({ tone: 'error', text: error.message })
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
     <aside className="live-panel request-panel" aria-label="Request a market">
       <div className="live-panel-head"><span><i /> Request a market</span><span>{authed ? `${requests.length} requested` : ''}</span></div>
-      <form className="req-form" onSubmit={submit}>
-        <label htmlFor="req-question">What do you want to trade?</label>
-        <div className="req-input"><span>REQ</span><span>&gt;</span>
-          <input id="req-question" type="text" maxLength={300} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="e.g. Will Brent settle above $90?" />
-        </div>
-        <div className="req-chips"><span>Type</span>
-          <button type="button" aria-pressed={kind === 'BINARY'} onClick={() => setKind('BINARY')}>Yes/No</button>
-          <button type="button" aria-pressed={kind === 'FUTURE'} onClick={() => setKind('FUTURE')}>Future</button>
-        </div>
-        <div className="req-chips"><span>On</span>
-          {REQUEST_CATEGORIES.map(([value, label]) => <button type="button" key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}
-        </div>
-        <div className="req-input small"><span>SRC</span>
-          <input type="text" maxLength={200} value={source} onChange={(event) => setSource(event.target.value)} placeholder="Source (optional), e.g. ICE Brent settlement" />
-        </div>
-        <div className="req-actions">
-          <button type="submit" className="req-submit" disabled={busy}>{authed ? (busy ? 'Sending…' : 'Submit request') : 'Log in to request'}</button>
-          {message.text ? <small className={`req-msg ${message.tone}`}>{message.text}</small> : <small>We name the source before it lists</small>}
-        </div>
-      </form>
+      <RequestForm api={api} authed={authed} onLogin={onLogin} onCreated={(created) => setRequests((current) => [created, ...current])} />
       <div className="req-list-head"><span>Your requests</span></div>
       <div className="req-list">
         {!authed ? <p className="req-empty">Log in to see your requests.</p> : requests.length === 0 ? <p className="req-empty">You haven't requested any markets yet.</p> : requests.map((item) => (
@@ -1468,11 +1480,142 @@ function RequestPanel({ api, authed, onLogin, onSelect }) {
           </div>
         ))}
       </div>
+      <button type="button" className="live-all" onClick={onOpenRequests}>All requests <span>→</span></button>
     </aside>
   )
 }
 
-function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, searchQuery, api, authed, onLogin }) {
+const REQUEST_PAGE_SIZE = 8
+
+function requestDate(value) {
+  return new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [status, setStatus] = useState('OPEN')
+  const [kind, setKind] = useState('')
+  const [category, setCategory] = useState('')
+  const [mine, setMine] = useState(false)
+  const [sort, setSort] = useState('newest')
+  const [page, setPage] = useState(0)
+
+  const load = useCallback(() => {
+    return api('/v1/market-requests/board', { auth: true })
+      .then((body) => setRows(body?.requests || []))
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false))
+  }, [api])
+  useEffect(() => { load() }, [load, authed])
+  useEffect(() => { setPage(0) }, [status, kind, category, mine, sort])
+
+  const count = (predicate) => rows.filter(predicate).length
+  const open = (row) => row.status === 'REQUESTED' || row.status === 'UNDER_REVIEW'
+  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000
+  const listedThisWeek = count((row) => row.status === 'LISTED' && new Date(row.updated_at).getTime() > weekAgo)
+  const filtered = rows
+    .filter((row) => (status === 'OPEN' ? open(row) : row.status === status))
+    .filter((row) => !kind || row.kind === kind)
+    .filter((row) => !category || row.category === category)
+    .filter((row) => !mine || row.mine)
+    .sort((a, b) => (sort === 'oldest' ? new Date(a.created_at) - new Date(b.created_at) : new Date(b.created_at) - new Date(a.created_at)))
+  const pages = Math.max(1, Math.ceil(filtered.length / REQUEST_PAGE_SIZE))
+  const visible = filtered.slice(page * REQUEST_PAGE_SIZE, (page + 1) * REQUEST_PAGE_SIZE)
+  const listed = rows.filter((row) => row.status === 'LISTED' && row.listed_ticker).slice(0, 4)
+  const FilterBtn = ({ active, onClick, children, n }) => (
+    <button type="button" className={active ? 'rq-filter active' : 'rq-filter'} onClick={onClick}>{children}{n !== undefined ? <small>{n}</small> : null}</button>
+  )
+
+  return (
+    <main className="dashboard-page requests-page">
+      <header className="rq-head">
+        <button type="button" className="rq-back" onClick={onBack}>← Discover</button>
+        <h1>Market requests</h1>
+        <small>{count(open)} open · {count((row) => row.status === 'UNDER_REVIEW')} under review · {listedThisWeek} listed this week · {rows.length} all time</small>
+      </header>
+      <div className="rq-layout">
+        <aside className="rq-side">
+          <h4>Status</h4>
+          <FilterBtn active={status === 'OPEN'} onClick={() => setStatus('OPEN')} n={count(open)}>All open</FilterBtn>
+          {['REQUESTED', 'UNDER_REVIEW', 'LISTED', 'DECLINED'].map((value) => (
+            <FilterBtn key={value} active={status === value} onClick={() => setStatus(value)} n={count((row) => row.status === value)}>{REQUEST_STATUS[value]}</FilterBtn>
+          ))}
+          <h4>Type</h4>
+          <FilterBtn active={kind === 'BINARY'} onClick={() => setKind(kind === 'BINARY' ? '' : 'BINARY')} n={count((row) => row.kind === 'BINARY')}>Yes/No</FilterBtn>
+          <FilterBtn active={kind === 'FUTURE'} onClick={() => setKind(kind === 'FUTURE' ? '' : 'FUTURE')} n={count((row) => row.kind === 'FUTURE')}>Futures</FilterBtn>
+          <h4>Category</h4>
+          {REQUEST_CATEGORIES.map(([value]) => (
+            <FilterBtn key={value} active={category === value} onClick={() => setCategory(category === value ? '' : value)} n={count((row) => row.category === value)}>{value}</FilterBtn>
+          ))}
+          <h4>Mine</h4>
+          <FilterBtn active={mine} onClick={() => setMine(!mine)} n={count((row) => row.mine)}>Requested by me</FilterBtn>
+        </aside>
+        <section className="rq-main">
+          <div className="rq-form-box">
+            <RequestForm api={api} authed={authed} onLogin={onLogin} onCreated={load} />
+          </div>
+          <div className="rq-table">
+            <div className="rq-table-head">
+              <span>{filtered.length} {status === 'OPEN' ? 'open' : REQUEST_STATUS[status].toLowerCase()} requests</span>
+              <span className="rq-sort">
+                <button type="button" className={sort === 'newest' ? 'active' : ''} onClick={() => setSort('newest')}>Newest</button>
+                <button type="button" className={sort === 'oldest' ? 'active' : ''} onClick={() => setSort('oldest')}>Oldest</button>
+              </span>
+            </div>
+            <div className="rq-row rq-cols"><span>Ref</span><span>Request</span><span>Category</span><span>Requested</span><span>Status</span><span>Action</span></div>
+            {loading ? <p className="req-empty">Loading requests…</p> : visible.length === 0 ? <p className="req-empty">No requests match these filters.</p> : visible.map((row) => (
+              <div className={row.status === 'DECLINED' ? 'rq-row declined' : 'rq-row'} key={row.request_id}>
+                <span className="rq-ref">{row.ref}</span>
+                <span className="rq-req">
+                  <b>{row.question}</b>
+                  <em>{row.kind === 'FUTURE' ? 'Future' : 'Yes/No'}</em>
+                  <small>{row.status === 'DECLINED' && row.decline_reason ? `Declined: ${row.decline_reason}` : row.source ? `Suggested source: ${row.source}` : ''}{row.status === 'LISTED' && row.listed_ticker ? ` Listed as ${row.listed_ticker}` : ''}</small>
+                </span>
+                <span>{row.category}</span>
+                <span>{requestDate(row.created_at)} · {row.mine ? 'you' : row.handle}</span>
+                <span className={`req-status ${row.status.toLowerCase()}`}><i />{REQUEST_STATUS[row.status] || row.status}</span>
+                <span className="rq-action">
+                  {row.status === 'LISTED' && row.listed_ticker ? <button type="button" onClick={() => onSelect(row.listed_ticker)}>Trade →</button> : row.mine ? <small>Yours</small> : null}
+                </span>
+              </div>
+            ))}
+            <div className="rq-table-foot">
+              <span>Showing {visible.length} of {filtered.length}</span>
+              <span>
+                <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>‹ Prev</button>
+                <button type="button" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>Next ›</button>
+              </span>
+            </div>
+          </div>
+        </section>
+        <aside className="rq-right">
+          <div className="rq-box">
+            <h4>How: from request to listing</h4>
+            <ol>
+              <li><b>You request</b><span>One question, a date, and ideally the source you'd settle it on.</span></li>
+              <li><b>We review it</b><span>The listings desk checks demand, a settleable source and category fit, then fixes the publication, rule and close time, or declines and says why.</span></li>
+              <li><b>It lists</b><span>The market appears on the board; the status here changes to Listed.</span></li>
+            </ol>
+          </div>
+          <div className="rq-box">
+            <h4>Listed from requests</h4>
+            {listed.length === 0 ? <p className="req-empty">Nothing listed from requests yet.</p> : listed.map((row) => (
+              <button type="button" className="rq-listed" key={row.request_id} onClick={() => onSelect(row.listed_ticker)}>{row.listed_ticker}</button>
+            ))}
+          </div>
+          <div className="rq-box rq-stats">
+            <span><small>Listed</small><b>{count((row) => row.status === 'LISTED')}</b></span>
+            <span><small>Listed rate</small><b>{rows.length ? `${Math.round((count((row) => row.status === 'LISTED') / rows.length) * 100)}%` : '–'}</b></span>
+            <span><small>Your requests</small><b>{count((row) => row.mine)}</b></span>
+          </div>
+        </aside>
+      </div>
+    </main>
+  )
+}
+
+function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, searchQuery, api, authed, onLogin, onOpenRequests }) {
   const [section, setSection] = useState('Trending')
   const onOpenSection = setSection
   const filteredMarkets = markets.filter((market) => marketMatchesSearch(market, searchQuery))
@@ -1489,7 +1632,7 @@ function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, sear
         <>
           <section className="dashboard-hero">
             <DepartureBoard markets={markets} fills={fills} marketPrices={marketPrices} onSelect={onSelect} />
-            <RequestPanel api={api} authed={authed} onLogin={onLogin} onSelect={onSelect} />
+            <RequestPanel api={api} authed={authed} onLogin={onLogin} onSelect={onSelect} onOpenRequests={onOpenRequests} />
           </section>
         </>
       ) : null}

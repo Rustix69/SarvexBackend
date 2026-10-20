@@ -252,6 +252,7 @@ async fn main() -> anyhow::Result<()> {
             "/v1/market-requests",
             get(list_market_requests).post(create_market_request),
         )
+        .route("/v1/market-requests/board", get(market_request_board))
         .route(
             "/v1/account/api-keys",
             get(list_api_keys).post(create_api_key),
@@ -835,6 +836,45 @@ async fn list_market_requests(State(state): State<AppState>, headers: HeaderMap)
             "requests": rows.iter().map(market_request_json).collect::<Vec<_>>(),
         }))
         .into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &error.to_string(),
+        ),
+    }
+}
+
+fn mask_handle(user_id: &str) -> String {
+    let head: String = user_id.chars().take(2).collect();
+    format!("{head}•••")
+}
+
+/// Every market request from every user (newest first), for the public Market requests page.
+/// Login is optional: it only marks which rows are the caller's own. User ids are masked.
+async fn market_request_board(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let viewer = authenticated_principal(&headers, &state.auth)
+        .ok()
+        .map(|principal| principal.user_id);
+    match sqlx::query(
+        "SELECT request_id, user_id, question, kind, category, source, status, decline_reason, listed_ticker, created_at, updated_at FROM refdata.market_requests ORDER BY created_at DESC, request_id DESC LIMIT 500",
+    )
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(rows) => {
+            let requests: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|row| {
+                    let owner: String = row.get("user_id");
+                    let mut item = market_request_json(row);
+                    item["mine"] = json!(viewer.as_deref() == Some(owner.as_str()));
+                    item["handle"] = json!(mask_handle(&owner));
+                    item["updated_at"] = json!(row.get::<DateTime<Utc>, _>("updated_at"));
+                    item
+                })
+                .collect();
+            Json(json!({ "requests": requests })).into_response()
+        }
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DATABASE_ERROR",
