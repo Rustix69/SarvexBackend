@@ -2064,9 +2064,8 @@ html, html body, .sarvex-shell, #root { background: #000 !important; }
 .dashboard-page .smc-cat, .dashboard-page .bmc-cat, .dashboard-page .featured-category { display: inline-flex; align-items: center; gap: 8px; }
 .dashboard-page .smc-logo, .dashboard-page .bmc-logo, .dashboard-page .featured-logo-sm { width: 20px; height: 20px; flex: none; object-fit: contain; border-radius: 4px !important; }
 
-/* Category pages: no left filter list and no sort dropdown */
-.section-filters, .section-sort { display: none !important; }
-.section-layout { grid-template-columns: minmax(0, 1fr) !important; }
+/* Category pages: the sort dropdown stays hidden; the left sub-section list is back */
+.section-sort { display: none !important; }
 
 /* Discover: layout from the new design (hero copy + buttons, live table, section headers, status bar) */
 .dashboard-page .matrix-hero-copy { gap: 14px; max-width: min(46%, 520px); pointer-events: none; }
