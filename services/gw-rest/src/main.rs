@@ -97,6 +97,13 @@ struct RegisterRequest {
     name: Option<String>,
 }
 #[derive(Debug, Deserialize)]
+struct MarketRequestInput {
+    question: String,
+    kind: String,
+    category: String,
+    source: Option<String>,
+}
+#[derive(Debug, Deserialize)]
 struct ApiKeyCreateRequest {
     name: String,
     scopes: Option<Vec<String>>,
@@ -241,6 +248,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/auth/register", post(register))
         .route("/v1/auth/login", post(login))
         .route("/v1/account/profile", get(get_profile))
+        .route(
+            "/v1/market-requests",
+            get(list_market_requests).post(create_market_request),
+        )
         .route(
             "/v1/account/api-keys",
             get(list_api_keys).post(create_api_key),
@@ -671,6 +682,159 @@ async fn get_profile(State(state): State<AppState>, headers: HeaderMap) -> Respo
             "UNAUTHENTICATED",
             "user account not found",
         ),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &error.to_string(),
+        ),
+    }
+}
+
+const MARKET_REQUEST_CATEGORIES: [&str; 6] = [
+    "Economics",
+    "Finance",
+    "Crypto",
+    "Commodities",
+    "Climate",
+    "Geopolitics / Shipping",
+];
+const MARKET_REQUESTS_PER_DAY: i64 = 20;
+
+fn market_request_json(row: &sqlx::postgres::PgRow) -> serde_json::Value {
+    json!({
+        "request_id": row.get::<i64, _>("request_id"),
+        "ref": format!("R-{:04}", row.get::<i64, _>("request_id")),
+        "question": row.get::<String, _>("question"),
+        "kind": row.get::<String, _>("kind"),
+        "category": row.get::<String, _>("category"),
+        "source": row.get::<Option<String>, _>("source"),
+        "status": row.get::<String, _>("status"),
+        "decline_reason": row.get::<Option<String>, _>("decline_reason"),
+        "listed_ticker": row.get::<Option<String>, _>("listed_ticker"),
+        "created_at": row.get::<DateTime<Utc>, _>("created_at"),
+    })
+}
+
+async fn create_market_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<MarketRequestInput>,
+) -> Response {
+    let principal = match authenticated_principal(&headers, &state.auth) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let question = input.question.trim();
+    let length = question.chars().count();
+    if !(10..=300).contains(&length) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "question must be 10-300 characters",
+        );
+    }
+    let kind = input.kind.trim().to_uppercase();
+    if kind != "BINARY" && kind != "FUTURE" {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "kind must be BINARY or FUTURE",
+        );
+    }
+    let category = input.category.trim();
+    if !MARKET_REQUEST_CATEGORIES.contains(&category) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "category is not one of the listed categories",
+        );
+    }
+    let source = input
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if source.map_or(false, |value| value.chars().count() > 200) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "source must be at most 200 characters",
+        );
+    }
+    let today: i64 = match sqlx::query_scalar(
+        "SELECT count(*) FROM refdata.market_requests WHERE user_id=$1 AND created_at > now() - interval '1 day'",
+    )
+    .bind(&principal.user_id)
+    .fetch_one(&state.pool)
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DATABASE_ERROR",
+                &error.to_string(),
+            )
+        }
+    };
+    if today >= MARKET_REQUESTS_PER_DAY {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "daily market request limit reached",
+        );
+    }
+    let duplicate: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM refdata.market_requests WHERE user_id=$1 AND lower(question)=lower($2) AND status IN ('REQUESTED','UNDER_REVIEW'))",
+    )
+    .bind(&principal.user_id)
+    .bind(question)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if duplicate {
+        return error_response(
+            StatusCode::CONFLICT,
+            "ALREADY_REQUESTED",
+            "you have already requested this market",
+        );
+    }
+    match sqlx::query(
+        "INSERT INTO refdata.market_requests (user_id, question, kind, category, source) VALUES ($1,$2,$3,$4,$5) RETURNING request_id, question, kind, category, source, status, decline_reason, listed_ticker, created_at",
+    )
+    .bind(&principal.user_id)
+    .bind(question)
+    .bind(&kind)
+    .bind(category)
+    .bind(source)
+    .fetch_one(&state.pool)
+    .await
+    {
+        Ok(row) => (StatusCode::CREATED, Json(market_request_json(&row))).into_response(),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DATABASE_ERROR",
+            &error.to_string(),
+        ),
+    }
+}
+
+async fn list_market_requests(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let principal = match authenticated_principal(&headers, &state.auth) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match sqlx::query(
+        "SELECT request_id, question, kind, category, source, status, decline_reason, listed_ticker, created_at FROM refdata.market_requests WHERE user_id=$1 ORDER BY created_at DESC, request_id DESC LIMIT 50",
+    )
+    .bind(&principal.user_id)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(rows) => Json(json!({
+            "requests": rows.iter().map(market_request_json).collect::<Vec<_>>(),
+        }))
+        .into_response(),
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DATABASE_ERROR",

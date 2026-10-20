@@ -928,6 +928,9 @@ function App() {
           marketPrices={marketPrices}
           onSelect={handleMarketSelect}
           searchQuery={searchQuery}
+          api={api}
+          authed={authed}
+          onLogin={openAuth}
         />
       )}
       {authOpen ? <AuthDialog mode={authMode} busy={busy} error={error} onClose={() => setAuthOpen(false)} onModeChange={setAuthMode} onSubmit={authenticate} /> : null}
@@ -1383,7 +1386,93 @@ function DepartureBoard({ markets, fills, marketPrices, onSelect }) {
 }
 
 
-function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, searchQuery }) {
+const REQUEST_CATEGORIES = [['Economics', 'Econ'], ['Finance', 'Finance'], ['Crypto', 'Crypto'], ['Commodities', 'Commod'], ['Climate', 'Climate'], ['Geopolitics / Shipping', 'Geo']]
+const REQUEST_STATUS = { REQUESTED: 'Requested', UNDER_REVIEW: 'Under review', LISTED: 'Listed', DECLINED: 'Declined' }
+
+function RequestPanel({ api, authed, onLogin, onSelect }) {
+  const [question, setQuestion] = useState('')
+  const [kind, setKind] = useState('BINARY')
+  const [category, setCategory] = useState('Economics')
+  const [source, setSource] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState({ tone: '', text: '' })
+  const [requests, setRequests] = useState([])
+
+  useEffect(() => {
+    if (!authed) {
+      setRequests([])
+      return undefined
+    }
+    let cancelled = false
+    api('/v1/market-requests')
+      .then((body) => { if (!cancelled) setRequests(body?.requests || []) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [api, authed])
+
+  const submit = async (event) => {
+    event.preventDefault()
+    if (!authed) { onLogin('login'); return }
+    const text = question.trim()
+    if (text.length < 10) { setMessage({ tone: 'error', text: 'Write the question in at least 10 characters.' }); return }
+    setBusy(true)
+    setMessage({ tone: '', text: '' })
+    try {
+      const created = await api('/v1/market-requests', { method: 'POST', body: JSON.stringify({ question: text, kind, category, source: source.trim() || null }) })
+      setRequests((current) => [created, ...current])
+      setQuestion('')
+      setSource('')
+      setMessage({ tone: 'ok', text: `Request ${created.ref} received.` })
+    } catch (error) {
+      setMessage({ tone: 'error', text: error.message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <aside className="live-panel request-panel" aria-label="Request a market">
+      <div className="live-panel-head"><span><i /> Request a market</span><span>{authed ? `${requests.length} requested` : ''}</span></div>
+      <form className="req-form" onSubmit={submit}>
+        <label htmlFor="req-question">What do you want to trade?</label>
+        <div className="req-input"><span>REQ</span><span>&gt;</span>
+          <input id="req-question" type="text" maxLength={300} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="e.g. Will Brent settle above $90?" />
+        </div>
+        <div className="req-chips"><span>Type</span>
+          <button type="button" aria-pressed={kind === 'BINARY'} onClick={() => setKind('BINARY')}>Yes/No</button>
+          <button type="button" aria-pressed={kind === 'FUTURE'} onClick={() => setKind('FUTURE')}>Future</button>
+        </div>
+        <div className="req-chips"><span>On</span>
+          {REQUEST_CATEGORIES.map(([value, label]) => <button type="button" key={value} aria-pressed={category === value} onClick={() => setCategory(value)}>{label}</button>)}
+        </div>
+        <div className="req-input small"><span>SRC</span>
+          <input type="text" maxLength={200} value={source} onChange={(event) => setSource(event.target.value)} placeholder="Source (optional), e.g. ICE Brent settlement" />
+        </div>
+        <div className="req-actions">
+          <button type="submit" className="req-submit" disabled={busy}>{authed ? (busy ? 'Sending…' : 'Submit request') : 'Log in to request'}</button>
+          {message.text ? <small className={`req-msg ${message.tone}`}>{message.text}</small> : <small>We name the source before it lists</small>}
+        </div>
+      </form>
+      <div className="req-list-head"><span>Your requests</span></div>
+      <div className="req-list">
+        {!authed ? <p className="req-empty">Log in to see your requests.</p> : requests.length === 0 ? <p className="req-empty">You haven't requested any markets yet.</p> : requests.map((item) => (
+          <div className="req-item" key={item.request_id}>
+            <span className="req-q">{item.question}</span>
+            <span className="req-meta">
+              <em>{item.kind === 'FUTURE' ? 'Future' : 'Yes/No'}</em>
+              <span>{item.category}</span>
+              <span className={`req-status ${item.status.toLowerCase()}`}><i />{REQUEST_STATUS[item.status] || item.status}</span>
+            </span>
+            {item.status === 'LISTED' && item.listed_ticker ? <button type="button" className="req-link" onClick={() => onSelect(item.listed_ticker)}>Trade {item.listed_ticker} →</button> : null}
+            {item.status === 'DECLINED' && item.decline_reason ? <small className="req-reason">{item.decline_reason}</small> : null}
+          </div>
+        ))}
+      </div>
+    </aside>
+  )
+}
+
+function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, searchQuery, api, authed, onLogin }) {
   const [section, setSection] = useState('Trending')
   const onOpenSection = setSection
   const filteredMarkets = markets.filter((market) => marketMatchesSearch(market, searchQuery))
@@ -1400,12 +1489,7 @@ function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, sear
         <>
           <section className="dashboard-hero">
             <DepartureBoard markets={markets} fills={fills} marketPrices={marketPrices} onSelect={onSelect} />
-            <aside className="live-panel">
-              <div className="live-panel-head"><span><i /> Live markets</span><span>{markets.filter((m) => !m.catalogOnly).length} live</span></div>
-              <div className="live-table-head"><span>Market</span><span>Yes</span></div>
-              {markets.slice(0, 5).map((market, index) => <button type="button" className="live-market" key={market.ticker} onClick={() => onSelect(market.ticker)}><ContractLogo market={market} className="live-avatar" /><span><small>{contractSection(market)} · {market.catalogOnly ? 'Planned' : 'Live'}</small><b>{market.question || market.underlying || market.ticker}</b></span><strong>{Math.max(1, Math.min(99, marketPrices[market.ticker] || impliedPrice(market, fills)))}%</strong></button>)}
-              <button type="button" className="live-all" onClick={() => setSection('Economics')}>All live markets <span>→</span></button>
-            </aside>
+            <RequestPanel api={api} authed={authed} onLogin={onLogin} onSelect={onSelect} />
           </section>
         </>
       ) : null}
