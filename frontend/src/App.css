@@ -2243,3 +2243,45 @@ html, html body, .sarvex-shell, #root { background: #000 !important; }
 .req-item .req-q { font-family: "Playfair Display", Georgia, serif; }
 .req-meta em { border: 1px solid #3f3f3f; color: #c9c9c9; }
 @media (prefers-reduced-motion: reduce) { .req-chips button, .req-submit { transition: none; } }
+
+/* Logo fallback: a quiet tile with the ticker prefix instead of big initials */
+.has-logo.logo-fallback { border: 1px solid var(--pf-line2); background: #0d0d0d !important; color: var(--pf-mid) !important; font: 400 8px/1 var(--pf-mono) !important; letter-spacing: 0; text-transform: uppercase; overflow: hidden; }
+
+/* Trade tickets (Yes/No and Futures): the same tactile button system as the request form */
+.terminal-page .ticket-tabs button, .terminal-page .order-type-toggle button, .terminal-page .quick-amounts button, .terminal-page .outcome-toggle button {
+  height: 34px !important; color: var(--pf-mid) !important; font: 400 11px var(--pf-mono) !important; letter-spacing: .1em; text-transform: uppercase;
+  background: linear-gradient(180deg, #171717, #0f0f0f) !important; border: 1px solid #2e2e2e !important; border-radius: 0 !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.5) !important;
+  transform: translateY(0); transition: transform 80ms ease-out, box-shadow 80ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+.terminal-page .quick-amounts button { height: 28px !important; padding: 0 10px; font-size: 10px !important; }
+.terminal-page .ticket-tabs button:hover, .terminal-page .order-type-toggle button:hover, .terminal-page .quick-amounts button:hover, .terminal-page .outcome-toggle button:hover { border-color: var(--pf-line2) !important; color: var(--pf-text) !important; }
+.terminal-page .ticket-tabs button:active, .terminal-page .order-type-toggle button:active, .terminal-page .quick-amounts button:active, .terminal-page .outcome-toggle button:active {
+  transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 0 0 #050505, 0 1px 2px rgba(0,0,0,.5) !important;
+}
+/* chosen state: sunk and kept sunk */
+.terminal-page .ticket-tabs button.active, .terminal-page .order-type-toggle button.active, .terminal-page .outcome-toggle button.active {
+  transform: translateY(2px); color: var(--pf-text) !important; border-color: #8a8a8a !important;
+  background: linear-gradient(180deg, #0b0b0b, #161616) !important;
+  box-shadow: inset 0 2px 5px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.04) !important;
+}
+.terminal-page .ticket-tabs button.long-tab { color: #7fd6a4 !important; } .terminal-page .ticket-tabs button.short-tab { color: #d98a96 !important; }
+.terminal-page .ticket-tabs button.long-tab.active, .terminal-page .outcome-toggle button.yes.active { color: #7fd6a4 !important; border-color: #4a8f6c !important; background: linear-gradient(180deg, #0a120e, #12201a) !important; }
+.terminal-page .ticket-tabs button.short-tab.active, .terminal-page .outcome-toggle button.no.active { color: #d98a96 !important; border-color: #9a5b66 !important; background: linear-gradient(180deg, #140b0d, #221317) !important; }
+.terminal-page .outcome-toggle button.yes { color: #7fd6a4 !important; } .terminal-page .outcome-toggle button.no { color: #d98a96 !important; }
+/* recessed fields */
+.terminal-page .amount-input input { background: #070707 !important; border: 1px solid var(--pf-line2) !important; box-shadow: inset 0 2px 5px rgba(0,0,0,.65), inset 0 -1px 0 rgba(255,255,255,.04); }
+.terminal-page .amount-input input:focus { border-color: #8a8a8a !important; outline: 1px solid #c9c9c9; outline-offset: 2px; }
+/* submit: raised, direction coloured (mint = buy / long / yes, rose = sell / short / no) */
+.terminal-page .trade-btn {
+  height: 42px; color: #0a0a0a !important; font: 400 11px var(--pf-mono); letter-spacing: .12em; text-transform: uppercase;
+  background: linear-gradient(180deg, #d6d6d6, #bdbdbd) !important; border: 1px solid #8a8a8a !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.25), 0 2px 0 #6e6e6e, 0 3px 6px rgba(0,0,0,.6) !important;
+  transform: translateY(0); transition: transform 80ms ease-out, box-shadow 80ms ease-out, filter 120ms ease-out;
+}
+.terminal-page .trade-btn.long-submit { background: linear-gradient(180deg, #8fe0b2, #5fbf8a) !important; border-color: #3f8f66 !important; color: #08140d !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.45), inset 0 -1px 0 rgba(0,0,0,.25), 0 2px 0 #2d6a4a, 0 3px 6px rgba(0,0,0,.6) !important; }
+.terminal-page .trade-btn.short-submit { background: linear-gradient(180deg, #e6a4af, #c4727f) !important; border-color: #8f4a55 !important; color: #1a0a0d !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.4), inset 0 -1px 0 rgba(0,0,0,.25), 0 2px 0 #6e3640, 0 3px 6px rgba(0,0,0,.6) !important; }
+.terminal-page .trade-btn:hover:not(:disabled) { filter: brightness(1.08); }
+.terminal-page .trade-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), inset 0 -1px 0 rgba(0,0,0,.25), 0 0 0 #000, 0 1px 2px rgba(0,0,0,.6) !important; }
+.terminal-page .trade-btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+@media (prefers-reduced-motion: reduce) { .terminal-page .ticket-tabs button, .terminal-page .order-type-toggle button, .terminal-page .quick-amounts button, .terminal-page .outcome-toggle button, .terminal-page .trade-btn { transition: none; } }

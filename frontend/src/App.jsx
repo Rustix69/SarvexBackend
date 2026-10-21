@@ -3019,7 +3019,7 @@ function RecentTrades({ fills, market }) {
 function ContractLogo({ market, className }) {
   const [failed, setFailed] = useState(false)
   return (
-    <span className={`${className} has-logo`}>
+    <span className={`${className} has-logo${failed ? ' logo-fallback' : ''}`}>
       {failed
         ? avatarText(market)
         : <img src={`/SarvaeX_contract_logos/logos/${encodeURIComponent(market.ticker)}.svg`} alt="" loading="lazy" onError={() => setFailed(true)} />}
