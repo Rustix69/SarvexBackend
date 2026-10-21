@@ -2208,3 +2208,38 @@ html, html body, .sarvex-shell, #root { background: #000 !important; }
 .rq-stats { display: grid; grid-template-columns: repeat(3, 1fr); padding: 12px 14px; gap: 10px; }
 .rq-stats span { display: grid; gap: 6px; } .rq-stats small { color: var(--pf-dim); font: 400 10px var(--pf-mono); letter-spacing: .1em; text-transform: uppercase; } .rq-stats b { color: var(--pf-text); font: 400 20px var(--pf-mono); }
 @media (max-width: 1100px) { .rq-layout { grid-template-columns: 1fr; } .rq-side { position: static; display: flex; flex-wrap: wrap; } .rq-row { grid-template-columns: 60px minmax(0, 1fr) 100px; } .rq-row > span:nth-child(n+4) { display: none; } }
+
+/* Request button system (from the "request a market" design): tactile chips, recessed fields, raised silver submit */
+.request-panel .live-panel-head.req-head span:first-child, .request-panel .live-panel-head.req-head { color: var(--pf-text); }
+.request-panel .req-head span:first-child { color: var(--pf-text); font-weight: 400; letter-spacing: .12em; text-transform: uppercase; }
+.req-code { color: #c9c9c9; font-weight: 400; margin-right: 6px; }
+.request-panel .live-panel-head i { display: none; }
+.req-chips button {
+  height: 28px; padding: 0 10px; color: var(--pf-mid);
+  background: linear-gradient(180deg, #171717, #0f0f0f); border: 1px solid #2e2e2e;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.5);
+  transform: translateY(0); transition: transform 80ms ease-out, box-shadow 80ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+.req-chips button:hover { border-color: var(--pf-line2); color: var(--pf-text); }
+.req-chips button:active { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 0 0 #050505, 0 1px 2px rgba(0,0,0,.5); }
+.req-chips button[aria-pressed="true"] {
+  transform: translateY(2px); color: var(--pf-text); border-color: #8a8a8a;
+  background: linear-gradient(180deg, #0b0b0b, #161616);
+  box-shadow: inset 0 2px 5px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.04), 0 0 0 transparent;
+}
+.req-input { background: #070707; border: 1px solid var(--pf-line2); box-shadow: inset 0 2px 5px rgba(0,0,0,.65), inset 0 -1px 0 rgba(255,255,255,.04); }
+.req-input:focus-within { border-color: #8a8a8a; outline: 1px solid #c9c9c9; outline-offset: 2px; }
+.req-input > span:first-child { color: #c9c9c9; }
+.req-submit {
+  position: relative; height: 40px; padding: 0 14px; color: #0a0a0a;
+  background: linear-gradient(180deg, #d6d6d6, #bdbdbd); border: 1px solid #8a8a8a;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), inset 0 -1px 0 rgba(0,0,0,.25), 0 2px 0 #6e6e6e, 0 3px 6px rgba(0,0,0,.6);
+  transform: translateY(0); transition: transform 80ms ease-out, box-shadow 80ms ease-out, background 120ms ease-out;
+}
+.req-submit:hover:not(:disabled) { background: linear-gradient(180deg, #e6e6e6, #c9c9c9); }
+.req-submit:active:not(:disabled) { transform: translateY(2px); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(0,0,0,.25), 0 0 0 #6e6e6e, 0 1px 2px rgba(0,0,0,.6); }
+.req-submit:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+.req-status.requested { color: var(--pf-dim); } .req-status.under_review { color: #c8a96a; } .req-status.listed { color: #7fd6a4; } .req-status.declined { color: #d98a96; }
+.req-item .req-q { font-family: "Playfair Display", Georgia, serif; }
+.req-meta em { border: 1px solid #3f3f3f; color: #c9c9c9; }
+@media (prefers-reduced-motion: reduce) { .req-chips button, .req-submit { transition: none; } }

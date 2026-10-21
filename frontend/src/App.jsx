@@ -1440,7 +1440,7 @@ function RequestForm({ api, authed, onLogin, onCreated }) {
         <input type="text" maxLength={200} value={source} onChange={(event) => setSource(event.target.value)} placeholder="Source (optional), e.g. ICE Brent settlement" />
       </div>
       <div className="req-actions">
-        <button type="submit" className="req-submit" disabled={busy}>{authed ? (busy ? 'Sending…' : 'Submit request') : 'Log in to request'}</button>
+        <button type="submit" className="req-submit" disabled={busy || (authed && !question.trim())}>{authed ? (busy ? 'Sending…' : 'Submit request') : 'Log in to request'}</button>
         {message.text ? <small className={`req-msg ${message.tone}`}>{message.text}</small> : <small>We name the source before it lists</small>}
       </div>
     </form>
@@ -1464,7 +1464,7 @@ function RequestPanel({ api, authed, onLogin, onSelect, onOpenRequests }) {
 
   return (
     <aside className="live-panel request-panel" aria-label="Request a market">
-      <div className="live-panel-head"><span><i /> Request a market</span><span>{authed ? `${requests.length} requested` : ''}</span></div>
+      <div className="live-panel-head req-head"><span><b className="req-code">REQ</b> Request a market</span><span>{authed ? `${requests.length} requested` : ''}</span></div>
       <RequestForm api={api} authed={authed} onLogin={onLogin} onCreated={(created) => setRequests((current) => [created, ...current])} />
       <div className="req-list-head"><span>Your latest requests</span></div>
       <div className="req-list">
