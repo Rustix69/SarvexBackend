@@ -1466,9 +1466,9 @@ function RequestPanel({ api, authed, onLogin, onSelect, onOpenRequests }) {
     <aside className="live-panel request-panel" aria-label="Request a market">
       <div className="live-panel-head"><span><i /> Request a market</span><span>{authed ? `${requests.length} requested` : ''}</span></div>
       <RequestForm api={api} authed={authed} onLogin={onLogin} onCreated={(created) => setRequests((current) => [created, ...current])} />
-      <div className="req-list-head"><span>Your requests</span></div>
+      <div className="req-list-head"><span>Your latest requests</span></div>
       <div className="req-list">
-        {!authed ? <p className="req-empty">Log in to see your requests.</p> : requests.length === 0 ? <p className="req-empty">You haven't requested any markets yet.</p> : requests.map((item) => (
+        {!authed ? <p className="req-empty">Log in to see your requests.</p> : requests.length === 0 ? <p className="req-empty">You haven't requested any markets yet.</p> : requests.slice(0, 2).map((item) => (
           <div className="req-item" key={item.request_id}>
             <span className="req-q">{item.question}</span>
             <span className="req-meta">
@@ -1495,31 +1495,28 @@ function requestDate(value) {
 function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
-  const [status, setStatus] = useState('OPEN')
+  const [status, setStatus] = useState('ALL')
   const [kind, setKind] = useState('')
   const [category, setCategory] = useState('')
-  const [mine, setMine] = useState(false)
   const [sort, setSort] = useState('newest')
   const [page, setPage] = useState(0)
 
   const load = useCallback(() => {
-    return api('/v1/market-requests/board', { auth: true })
-      .then((body) => setRows(body?.requests || []))
+    if (!authed) { setRows([]); setLoading(false); return Promise.resolve() }
+    return api('/v1/market-requests')
+      .then((body) => setRows((body?.requests || []).map((row) => ({ ...row, mine: true }))))
       .catch(() => setRows([]))
       .finally(() => setLoading(false))
-  }, [api])
-  useEffect(() => { load() }, [load, authed])
-  useEffect(() => { setPage(0) }, [status, kind, category, mine, sort])
+  }, [api, authed])
+  useEffect(() => { load() }, [load])
+  useEffect(() => { setPage(0) }, [status, kind, category, sort])
 
   const count = (predicate) => rows.filter(predicate).length
   const open = (row) => row.status === 'REQUESTED' || row.status === 'UNDER_REVIEW'
-  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000
-  const listedThisWeek = count((row) => row.status === 'LISTED' && new Date(row.updated_at).getTime() > weekAgo)
   const filtered = rows
-    .filter((row) => (status === 'OPEN' ? open(row) : row.status === status))
+    .filter((row) => (status === 'ALL' ? true : status === 'OPEN' ? open(row) : row.status === status))
     .filter((row) => !kind || row.kind === kind)
     .filter((row) => !category || row.category === category)
-    .filter((row) => !mine || row.mine)
     .sort((a, b) => (sort === 'oldest' ? new Date(a.created_at) - new Date(b.created_at) : new Date(b.created_at) - new Date(a.created_at)))
   const pages = Math.max(1, Math.ceil(filtered.length / REQUEST_PAGE_SIZE))
   const visible = filtered.slice(page * REQUEST_PAGE_SIZE, (page + 1) * REQUEST_PAGE_SIZE)
@@ -1532,13 +1529,14 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
     <main className="dashboard-page requests-page">
       <header className="rq-head">
         <button type="button" className="rq-back" onClick={onBack}>← Discover</button>
-        <h1>Market requests</h1>
-        <small>{count(open)} open · {count((row) => row.status === 'UNDER_REVIEW')} under review · {listedThisWeek} listed this week · {rows.length} all time</small>
+        <h1>Your market requests</h1>
+        <small>{rows.length} requests · {count(open)} open · {count((row) => row.status === 'UNDER_REVIEW')} under review · {count((row) => row.status === 'LISTED')} listed</small>
       </header>
       <div className="rq-layout">
         <aside className="rq-side">
           <h4>Status</h4>
-          <FilterBtn active={status === 'OPEN'} onClick={() => setStatus('OPEN')} n={count(open)}>All open</FilterBtn>
+          <FilterBtn active={status === 'ALL'} onClick={() => setStatus('ALL')} n={rows.length}>All requests</FilterBtn>
+          <FilterBtn active={status === 'OPEN'} onClick={() => setStatus('OPEN')} n={count(open)}>Open</FilterBtn>
           {['REQUESTED', 'UNDER_REVIEW', 'LISTED', 'DECLINED'].map((value) => (
             <FilterBtn key={value} active={status === value} onClick={() => setStatus(value)} n={count((row) => row.status === value)}>{REQUEST_STATUS[value]}</FilterBtn>
           ))}
@@ -1549,8 +1547,6 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
           {REQUEST_CATEGORIES.map(([value]) => (
             <FilterBtn key={value} active={category === value} onClick={() => setCategory(category === value ? '' : value)} n={count((row) => row.category === value)}>{value}</FilterBtn>
           ))}
-          <h4>Mine</h4>
-          <FilterBtn active={mine} onClick={() => setMine(!mine)} n={count((row) => row.mine)}>Requested by me</FilterBtn>
         </aside>
         <section className="rq-main">
           <div className="rq-form-box">
@@ -1558,14 +1554,14 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
           </div>
           <div className="rq-table">
             <div className="rq-table-head">
-              <span>{filtered.length} {status === 'OPEN' ? 'open' : REQUEST_STATUS[status].toLowerCase()} requests</span>
+              <span>{filtered.length} {status === 'ALL' ? '' : status === 'OPEN' ? 'open ' : `${REQUEST_STATUS[status].toLowerCase()} `}requests</span>
               <span className="rq-sort">
                 <button type="button" className={sort === 'newest' ? 'active' : ''} onClick={() => setSort('newest')}>Newest</button>
                 <button type="button" className={sort === 'oldest' ? 'active' : ''} onClick={() => setSort('oldest')}>Oldest</button>
               </span>
             </div>
             <div className="rq-row rq-cols"><span>Ref</span><span>Request</span><span>Category</span><span>Requested</span><span>Status</span><span>Action</span></div>
-            {loading ? <p className="req-empty">Loading requests…</p> : visible.length === 0 ? <p className="req-empty">No requests match these filters.</p> : visible.map((row) => (
+            {!authed ? <p className="req-empty">Log in to see your requests.</p> : loading ? <p className="req-empty">Loading requests…</p> : visible.length === 0 ? <p className="req-empty">{rows.length === 0 ? "You haven't requested any markets yet." : 'No requests match these filters.'}</p> : visible.map((row) => (
               <div className={row.status === 'DECLINED' ? 'rq-row declined' : 'rq-row'} key={row.request_id}>
                 <span className="rq-ref">{row.ref}</span>
                 <span className="rq-req">
@@ -1574,10 +1570,10 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
                   <small>{row.status === 'DECLINED' && row.decline_reason ? `Declined: ${row.decline_reason}` : row.source ? `Suggested source: ${row.source}` : ''}{row.status === 'LISTED' && row.listed_ticker ? ` Listed as ${row.listed_ticker}` : ''}</small>
                 </span>
                 <span>{row.category}</span>
-                <span>{requestDate(row.created_at)} · {row.mine ? 'you' : row.handle}</span>
+                <span>{requestDate(row.created_at)}</span>
                 <span className={`req-status ${row.status.toLowerCase()}`}><i />{REQUEST_STATUS[row.status] || row.status}</span>
                 <span className="rq-action">
-                  {row.status === 'LISTED' && row.listed_ticker ? <button type="button" onClick={() => onSelect(row.listed_ticker)}>Trade →</button> : row.mine ? <small>Yours</small> : null}
+                  {row.status === 'LISTED' && row.listed_ticker ? <button type="button" onClick={() => onSelect(row.listed_ticker)}>Trade →</button> : null}
                 </span>
               </div>
             ))}
@@ -1600,15 +1596,15 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
             </ol>
           </div>
           <div className="rq-box">
-            <h4>Listed from requests</h4>
+            <h4>Your listed markets</h4>
             {listed.length === 0 ? <p className="req-empty">Nothing listed from requests yet.</p> : listed.map((row) => (
               <button type="button" className="rq-listed" key={row.request_id} onClick={() => onSelect(row.listed_ticker)}>{row.listed_ticker}</button>
             ))}
           </div>
           <div className="rq-box rq-stats">
+            <span><small>Requests</small><b>{rows.length}</b></span>
+            <span><small>Open</small><b>{count(open)}</b></span>
             <span><small>Listed</small><b>{count((row) => row.status === 'LISTED')}</b></span>
-            <span><small>Listed rate</small><b>{rows.length ? `${Math.round((count((row) => row.status === 'LISTED') / rows.length) * 100)}%` : '–'}</b></span>
-            <span><small>Your requests</small><b>{count((row) => row.mine)}</b></span>
           </div>
         </aside>
       </div>
