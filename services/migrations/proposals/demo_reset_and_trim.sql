@@ -12,7 +12,7 @@ TRUNCATE orders.fill_posting_outbox, orders.execution_event_outbox, orders.fills
          settlement.event_settlement_lines, settlement.event_settlement_positions, settlement.event_settlements,
          settlement.settlement_payouts, settlement.settlements;
 -- me-core restarts its sequence numbers, so fill-based ledger idempotency keys from the old run must not collide with new ones.
-UPDATE ledger.transactions SET idempotency_key = 'archived:' || idempotency_key WHERE idempotency_key ~ '^(fill|trade|exec)';
+UPDATE ledger.transactions SET idempotency_key = 'archived:' || tx_id || ':' || idempotency_key WHERE idempotency_key ~ '^(fill|trade|exec)';
 UPDATE position.consumer_offsets SET last_global_seq = 0, updated_at = now();
 
 -- B. Trim the catalog (11 events). Elections (politics) x5, the unpaired Geopolitics binary, and one pair from each other category.
