@@ -28,6 +28,7 @@ run_sql /migrations/000015_auth_display_name.up.sql
 run_sql /migrations/000016_portfolio_margin.up.sql
 run_sql /migrations/000017_event_settlement_positions.up.sql
 run_sql /migrations/000018_market_requests.up.sql
+run_sql /migrations/000019_hot_path_indexes.up.sql
 # The seeds above re-upsert contract terms on every start, which undoes the cross-margin backfill; re-apply it (idempotent).
 run_sql /migrations/proposals/proposed_payoff_rules.sql
 run_sql /migrations/proposals/proposed_source_alignment.sql
