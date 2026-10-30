@@ -67,7 +67,7 @@ async fn fund(svc: &RiskService, user: &str, usdc: i64) {
 }
 
 async fn account_balance(pool: &PgPool, code: &str) -> i64 {
-    sqlx::query_scalar("SELECT COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e JOIN ledger.accounts a ON a.account_id=e.account_id WHERE a.account_code=$1 ORDER BY e.entry_id DESC LIMIT 1),0)::BIGINT")
+    sqlx::query_scalar("SELECT COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e WHERE e.account_id=(SELECT a.account_id FROM ledger.accounts a WHERE a.account_code=$1) ORDER BY e.entry_id DESC LIMIT 1),0)::BIGINT")
         .bind(code)
         .fetch_one(pool)
         .await

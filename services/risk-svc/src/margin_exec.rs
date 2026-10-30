@@ -760,7 +760,7 @@ impl RiskService {
         &self,
         suspects: &mut HashMap<(String, String), i64>,
     ) -> Result<Vec<MarginDrift>, Status> {
-        let rows = sqlx::query("SELECT em.user_id, em.event_ticker, em.posted_micro_usdc, COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e JOIN ledger.accounts a ON a.account_id=e.account_id WHERE a.account_code = 'LIAB:USER:' || em.user_id || ':MARGIN:' || em.event_ticker ORDER BY e.entry_id DESC LIMIT 1), 0)::BIGINT AS ledger_balance FROM risk.event_margin em")
+        let rows = sqlx::query("SELECT em.user_id, em.event_ticker, em.posted_micro_usdc, COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e WHERE e.account_id=(SELECT a.account_id FROM ledger.accounts a WHERE a.account_code='LIAB:USER:' || em.user_id || ':MARGIN:' || em.event_ticker) ORDER BY e.entry_id DESC LIMIT 1), 0)::BIGINT AS ledger_balance FROM risk.event_margin em")
             .fetch_all(&self.pool)
             .await
             .map_err(internal)?;
@@ -791,7 +791,7 @@ impl RiskService {
             let mut tx = self.pool.begin().await.map_err(internal)?;
             lock_users(&mut tx, &[user_id.as_str()]).await?;
             let state = load_state(&mut tx, &user_id, &event_ticker).await?;
-            let current: i64 = sqlx::query_scalar("SELECT COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e JOIN ledger.accounts a ON a.account_id=e.account_id WHERE a.account_code=$1 ORDER BY e.entry_id DESC LIMIT 1),0)::BIGINT")
+            let current: i64 = sqlx::query_scalar("SELECT COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e WHERE e.account_id=(SELECT a.account_id FROM ledger.accounts a WHERE a.account_code=$1) ORDER BY e.entry_id DESC LIMIT 1),0)::BIGINT")
                 .bind(margin_account(&user_id, &event_ticker))
                 .fetch_one(&mut *tx)
                 .await
@@ -864,7 +864,7 @@ impl RiskService {
                 violations.push(format!("{code} is negative ({balance})"));
             }
         }
-        let drift = sqlx::query("SELECT em.user_id, em.event_ticker, em.posted_micro_usdc, COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e JOIN ledger.accounts a ON a.account_id=e.account_id WHERE a.account_code = 'LIAB:USER:' || em.user_id || ':MARGIN:' || em.event_ticker ORDER BY e.entry_id DESC LIMIT 1), 0)::BIGINT AS ledger_balance FROM risk.event_margin em WHERE em.posted_micro_usdc <> COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e JOIN ledger.accounts a ON a.account_id=e.account_id WHERE a.account_code = 'LIAB:USER:' || em.user_id || ':MARGIN:' || em.event_ticker ORDER BY e.entry_id DESC LIMIT 1), 0)")
+        let drift = sqlx::query("SELECT em.user_id, em.event_ticker, em.posted_micro_usdc, COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e WHERE e.account_id=(SELECT a.account_id FROM ledger.accounts a WHERE a.account_code='LIAB:USER:' || em.user_id || ':MARGIN:' || em.event_ticker) ORDER BY e.entry_id DESC LIMIT 1), 0)::BIGINT AS ledger_balance FROM risk.event_margin em WHERE em.posted_micro_usdc <> COALESCE((SELECT e.running_balance_micro_usdc FROM ledger.entries e WHERE e.account_id=(SELECT a.account_id FROM ledger.accounts a WHERE a.account_code='LIAB:USER:' || em.user_id || ':MARGIN:' || em.event_ticker) ORDER BY e.entry_id DESC LIMIT 1), 0)")
             .fetch_all(&self.pool)
             .await
             .map_err(internal)?;

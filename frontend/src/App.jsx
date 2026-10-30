@@ -162,6 +162,7 @@ function App() {
   })
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [exitingTickers, setExitingTickers] = useState([])
   const [error, setError] = useState('')
   const [tradeConfirmation, setTradeConfirmation] = useState(null)
   const closeTradeConfirmation = useCallback(() => setTradeConfirmation(null), [])
@@ -771,6 +772,7 @@ function App() {
       }
 
       await refreshAll()
+      watchExit(ticker, qty)
       return true
     } catch (err) {
       setError(err.message)
@@ -778,6 +780,31 @@ function App() {
     } finally {
       setBusy(false)
     }
+  }
+
+  // The position row is updated a little after the fill (fills are applied asynchronously), so keep the Exit button locked and
+  // poll until the quantity changes; otherwise a second click would flip the position the other way.
+  const watchExit = (ticker, startQty) => {
+    setExitingTickers((current) => [...current, ticker])
+    const startedAt = Date.now()
+    const poll = async () => {
+      try {
+        while (Date.now() - startedAt < 45000) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1500))
+          const body = await api('/v1/positions?include_closed=false')
+          const list = body?.positions || []
+          setPositions(list)
+          const row = list.find((item) => item.ticker === ticker)
+          if ((row ? positionQty(row) : 0) !== startQty) break
+        }
+      } catch {
+        // the regular refresh picks it up
+      } finally {
+        setExitingTickers((current) => current.filter((item) => item !== ticker))
+        refreshPrivate().catch(() => {})
+      }
+    }
+    poll()
   }
 
   const handleCancelOrder = async (order) => {
@@ -906,6 +933,7 @@ function App() {
           onDeposit={handleDeposit}
           onRefresh={refreshPrivate}
           onExitPosition={handleExitPosition}
+          exitingTickers={exitingTickers}
           onCancelOrder={handleCancelOrder}
           onSelectMarket={handleMarketSelect}
         />
@@ -2537,7 +2565,7 @@ function PositionSnapshot({ position, mark, market, authed }) {
   )
 }
 
-function PortfolioPage({ balance, authed, busy, positions, orders, history, margin, marketPrices, marketByTicker, selectedUser, onDeposit, onRefresh, onExitPosition, onCancelOrder, onSelectMarket }) {
+function PortfolioPage({ balance, authed, busy, positions, orders, history, margin, marketPrices, marketByTicker, selectedUser, onDeposit, onRefresh, onExitPosition, onCancelOrder, onSelectMarket, exitingTickers = [] }) {
   const [exitTicker, setExitTicker] = useState('')
   const [workspaceView, setWorkspaceView] = useState('calendar')
   const [workspaceMetric, setWorkspaceMetric] = useState('pnl')
@@ -2626,10 +2654,10 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
                     <button
                       className="exit-position-btn"
                       type="button"
-                      disabled={!authed || busy || !qty}
+                      disabled={!authed || busy || !qty || exitingTickers.includes(position.ticker)}
                       onClick={() => setExitTicker(exitTicker === position.ticker ? '' : position.ticker)}
                     >
-                      {busy ? <Loader2 className="spin" size={14} /> : <LogOut size={14} />} Exit
+                      {busy || exitingTickers.includes(position.ticker) ? <Loader2 className="spin" size={14} /> : <LogOut size={14} />} {exitingTickers.includes(position.ticker) ? 'Exiting' : 'Exit'}
                     </button>
                   </span>
                 </div>
