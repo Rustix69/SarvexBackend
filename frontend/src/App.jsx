@@ -2377,7 +2377,7 @@ function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade }) {
 
   const submit = () => {
     if (!shares) return
-    const id = `fe-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    const id = `${outcome === 'NO' ? NO_INTENT_PREFIX : 'fe-'}${Date.now()}-${Math.random().toString(16).slice(2)}`
     onTrade({
       client_order_id: id,
       ticker: market.ticker,
@@ -2942,14 +2942,16 @@ function buildPortfolioCurve(history, orders, metric) {
 
 function PortfolioOrderRow({ order, market, busy, authed, onCancel }) {
   const scalar = isFutureMarket(market)
-  const price = order.avg_fill_price_ticks || order.avgFillPriceTicks || order.price_ticks || order.priceTicks
+  const rawPrice = order.avg_fill_price_ticks || order.avgFillPriceTicks || order.price_ticks || order.priceTicks
+  const intent = binaryIntent(order, rawPrice)
+  const price = scalar ? rawPrice : intent.ticks
   const total = Number(order.count ?? 0)
   const filledRaw = Number(order.filled_count ?? order.filledCount ?? 0)
   const filled = orderStatusLabel(order.status) === 'Filled' && !filledRaw ? total : filledRaw
   return (
     <div className="portfolio-row orders-row">
       <span>{order.ticker}</span>
-      <span>{scalar ? futuresOrderLabel(order) : `${orderActionLabel(order.action)} ${orderSideLabel(order.side)}`}</span>
+      <span>{scalar ? futuresOrderLabel(order) : `${intent.action} ${intent.side}`}</span>
       <span>{scalar ? formatFuturePrice(market, price) : `${price}¢`}</span>
       <span>{total || '—'}</span>
       <span>{total ? `${filled}/${total}` : '—'}</span>
@@ -3246,17 +3248,25 @@ function futuresFillLabel(fill) {
   return (fill.taker_action === 2 || fill.takerAction === 2 || fill.taker_action === 'SELL' || fill.takerAction === 'SELL') ? 'Sell / Short' : 'Buy / Long'
 }
 
+// The matching engine has one YES book, so a "Buy No" is stored as "Sell Yes" at 100 - price. The ticket tags No-intent orders in
+// the client order id; this turns a stored order back into what the user actually placed.
+const NO_INTENT_PREFIX = 'fe-no-'
+
+function binaryIntent(order, ticks) {
+  const side = order?.side
+  const isYes = side === 1 || side === 'YES' || side === undefined
+  const noIntent = isYes && String(order?.client_order_id || order?.clientOrderId || '').startsWith(NO_INTENT_PREFIX)
+  const sell = order?.action === 2 || order?.action === 'SELL'
+  if (!noIntent) return { side: orderSideLabel(side), action: sell ? 'Sell' : 'Buy', ticks }
+  return { side: 'No', action: sell ? 'Buy' : 'Sell', ticks: ticks ? 100 - Number(ticks) : ticks }
+}
+
 function orderSideLabel(value) {
   if (value === 1 || value === 'YES') return 'Yes'
   if (value === 2 || value === 'NO') return 'No'
   if (value === 3 || value === 'LONG') return 'Long'
   if (value === 4 || value === 'SHORT') return 'Short'
   return 'Yes'
-}
-
-function orderActionLabel(value) {
-  if (value === 2 || value === 'SELL') return 'Sell'
-  return 'Buy'
 }
 
 function orderStatusLabel(value) {
@@ -3305,7 +3315,10 @@ function buildTradeConfirmation(order = {}, payload = {}) {
   const action = order.action ?? payload.action
   const direction = side === 'LONG' || side === 3
     ? (action === 'SELL' || action === 2 ? 'Sell / Short' : 'Buy / Long')
-    : `${orderActionLabel(action)} ${orderSideLabel(side)}`
+    : (() => {
+      const intent = binaryIntent({ side, action, client_order_id: order.client_order_id ?? payload.client_order_id }, 0)
+      return `${intent.action} ${intent.side}`
+    })()
 
   return {
     ticker: order.ticker || payload.ticker || 'Unknown contract',
