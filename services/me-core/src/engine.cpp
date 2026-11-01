@@ -403,8 +403,14 @@ SubmitResult Engine::apply_submit_order(const sarvex::v1::MeSubmitOrderRequest& 
   }
   SarvaOrder* raw = order.get();
   orders_.emplace(request.order_id(), std::move(order));
+  // Liquibook only honours IOC/AON when they are passed to add(): the order-side flags are read behind
+  // LIQUIBOOK_ORDER_KNOWS_CONDITIONS (undefined here) and, even then, only into a local copy. Without this an
+  // unmatched IOC order rested in the book with its hold already released, and later fills could not be posted.
+  liquibook::book::OrderConditions conditions = liquibook::book::oc_no_conditions;
+  if ((flags & kIoc) != 0 || (flags & kFok) != 0) conditions |= liquibook::book::oc_immediate_or_cancel;
+  if ((flags & kFok) != 0) conditions |= liquibook::book::oc_all_or_none;
   active_submit_ = &result;
-  state->book->add(raw);
+  state->book->add(raw, conditions);
   active_submit_ = nullptr;
   if (!result.accepted && result.reject_code.empty()) result.reject_code = "ORDER_REJECTED";
   return result;
