@@ -44,6 +44,7 @@ use tonic::{
     transport::{Channel, Endpoint},
     Code,
 };
+mod rate_limit;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use uuid::Uuid;
 
@@ -298,10 +299,17 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/v1/demo/deposits/credit", post(demo_deposit))
         .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(
+            rate_limit::RateLimiter::from_env(),
+            rate_limit::middleware,
+        ))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            env::var("MAX_BODY_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(256 * 1024),
+        ))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http());
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
