@@ -40,16 +40,16 @@ impl EventPublisher {
                         env::var("EVENT_RETENTION_SECONDS")
                             .ok()
                             .and_then(|v| v.parse().ok())
-                            .unwrap_or(30 * 24 * 60 * 60),
+                            .unwrap_or(3 * 24 * 60 * 60),
                     ),
                     max_bytes: env::var("EVENT_RETENTION_MAX_BYTES")
                         .ok()
                         .and_then(|v| v.parse().ok())
-                        .unwrap_or(10 * 1024 * 1024 * 1024),
+                        .unwrap_or(2 * 1024 * 1024 * 1024),
                     max_messages: env::var("EVENT_RETENTION_MAX_MESSAGES")
                         .ok()
                         .and_then(|v| v.parse().ok())
-                        .unwrap_or(50_000_000),
+                        .unwrap_or(5_000_000),
                     ..Default::default()
                 })
                 .await?;
