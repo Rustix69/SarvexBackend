@@ -70,7 +70,7 @@ const WS_BASE = import.meta.env.VITE_WS_BASE_URL || (
     : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.hostname}:18082/ws`
 )
 const DEMO_MAX_ORDER_CENTS = 10000
-const LIVE_TRADE_REFRESH_MS = 1500
+const LIVE_TRADE_REFRESH_MS = 2500
 const LIVE_PAGE_REFRESH_MS = 6000
 const MARKET_LIST_REFRESH_MS = 30000
 const FILL_PAGE_LIMIT = 500
@@ -225,12 +225,15 @@ function App() {
     }
   }, [])
 
-  const streamTickers = useMemo(
+  // Keyed by content so the 30 s market-list refresh does not hand the socket effect a new array (and a reconnect) when
+  // the set of tickers has not changed.
+  const streamTickersKey = useMemo(
     () => [...new Set([...markets, ...futures]
       .filter((market) => !market.catalogOnly)
-      .map((market) => market.ticker))].sort(),
+      .map((market) => market.ticker))].sort().join('|'),
     [futures, markets],
   )
+  const streamTickers = useMemo(() => (streamTickersKey ? streamTickersKey.split('|') : []), [streamTickersKey])
 
   const selectedMarket = useMemo(
     () => [...markets, ...futures].find((market) => market.ticker === selectedTicker),
@@ -503,6 +506,7 @@ function App() {
 
     let socket
     let retryTimer
+    let retryDelay = 3000
     let stopped = false
     const books = new Map()
     const tickerSet = new Set(streamTickers)
@@ -602,6 +606,7 @@ function App() {
       if (stopped) return
       socket = new WebSocket(WS_BASE)
       socket.onopen = () => {
+        retryDelay = 3000
         streamTickers.forEach((ticker) => socket.send(JSON.stringify({ op: 'subscribe', channel: 'market', ticker })))
       }
       socket.onmessage = (event) => {
@@ -613,7 +618,10 @@ function App() {
       }
       socket.onerror = () => socket.close()
       socket.onclose = () => {
-        if (!stopped) retryTimer = window.setTimeout(connect, 3000)
+        if (!stopped) {
+          retryTimer = window.setTimeout(connect, retryDelay)
+          retryDelay = Math.min(retryDelay * 2, 30000)
+        }
       }
     }
 
@@ -649,10 +657,17 @@ function App() {
       refreshPublic().catch((err) => setError(err.message))
       refreshPrivate().catch(() => {})
     }
+    // Skip polling while the tab is hidden and catch up as soon as it is visible again.
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
       refresh()
     }, activeView === 'trade' ? LIVE_TRADE_REFRESH_MS : LIVE_PAGE_REFRESH_MS)
-    return () => clearInterval(interval)
+    const onVisible = () => { if (!document.hidden) refresh() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [activeView, refreshPrivate, refreshPublic])
 
   useEffect(() => {
