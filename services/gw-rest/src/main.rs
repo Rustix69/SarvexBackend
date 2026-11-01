@@ -298,6 +298,7 @@ async fn main() -> anyhow::Result<()> {
             post(accept_rfq_quote),
         )
         .route("/v1/demo/deposits/credit", post(demo_deposit))
+        .route_layer(axum::middleware::from_fn(sarvex_runtime::metrics::http_metrics))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
             rate_limit::RateLimiter::from_env(),
@@ -412,8 +413,12 @@ async fn probe_health(
         checked_at,
     }
 }
-async fn metrics() -> Response {
-    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], "# HELP sarvex_gateway_up Gateway health state.\n# TYPE sarvex_gateway_up gauge\nsarvex_gateway_up{service=\"gw-rest\"} 1\n").into_response()
+async fn metrics(State(state): State<AppState>) -> Response {
+    let mut body = sarvex_runtime::metrics::render("gw-rest");
+    let pool = &state.pool;
+    sarvex_runtime::metrics::gauge(&mut body, "sarvex_db_pool_connections", "Open database connections.", "service=\"gw-rest\"", pool.size());
+    sarvex_runtime::metrics::gauge(&mut body, "sarvex_db_pool_idle_connections", "Idle database connections.", "service=\"gw-rest\"", pool.num_idle());
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 
 async fn register(State(state): State<AppState>, Json(input): Json<RegisterRequest>) -> Response {

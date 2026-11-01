@@ -1,3 +1,5 @@
+pub mod metrics;
+
 use anyhow::Result;
 use axum::{
     extract::State,
@@ -70,7 +72,7 @@ async fn readyz(State(state): State<HealthState>) -> impl IntoResponse {
 }
 
 async fn metrics(State(state): State<HealthState>) -> Response {
-    let body = format!("# HELP sarvex_service_up Service health state.\n# TYPE sarvex_service_up gauge\nsarvex_service_up{{service=\"{}\"}} 1\n", state.service);
+    let body = metrics::render(&state.service);
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 
