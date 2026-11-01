@@ -2,6 +2,8 @@
 
 mod event_settlement;
 #[cfg(test)]
+mod contract_settlement_it;
+#[cfg(test)]
 mod event_settlement_it;
 
 use anyhow::{Context, Result};
