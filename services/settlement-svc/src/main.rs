@@ -203,20 +203,30 @@ impl Settlement for SettlementService {
                 "oracle resolution is not finalized",
             ));
         }
-        let positions = self
-            .positions
-            .clone()
-            .list_positions_by_contract(ListPositionsByContractRequest {
-                ticker: ticker.clone(),
-                include_closed: true,
-                limit: 5000,
-                cursor: String::new(),
-                min_global_seq: contract.close_global_seq,
-            })
-            .await
-            .map_err(internal)?
-            .into_inner()
-            .positions;
+        // Page through every holder. No `min_global_seq` filter: a position's last fill always precedes
+        // `close_global_seq`, so that filter would exclude everyone; freshness is checked in check_prerequisites.
+        let mut positions = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let page = self
+                .positions
+                .clone()
+                .list_positions_by_contract(ListPositionsByContractRequest {
+                    ticker: ticker.clone(),
+                    include_closed: true,
+                    limit: 500,
+                    cursor: cursor.clone(),
+                    min_global_seq: 0,
+                })
+                .await
+                .map_err(internal)?
+                .into_inner();
+            positions.extend(page.positions);
+            if page.next_cursor.is_empty() {
+                break;
+            }
+            cursor = page.next_cursor;
+        }
         let numeric = if resolution.categorical_value.is_empty() {
             resolution.numeric_value
         } else {
@@ -365,7 +375,7 @@ impl SettlementService {
             return Err(Status::failed_precondition("active orders remain"));
         }
         let max_fill: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(global_seq),0) FROM orders.fills WHERE ticker=$1 AND global_seq <= $2").bind(ticker).bind(close_seq as i64).fetch_one(&self.pool).await.map_err(internal)?;
-        let position_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(last_global_seq),0) FROM position.consumer_offsets WHERE stream_name='exec.fills'").fetch_one(&self.pool).await.map_err(internal)?;
+        let position_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(last_global_seq),0) FROM position.consumer_offsets WHERE stream_name='exec.fills.*'").fetch_one(&self.pool).await.map_err(internal)?;
         if position_seq < max_fill {
             return Err(Status::failed_precondition(
                 "position consumer has not caught up to fills",

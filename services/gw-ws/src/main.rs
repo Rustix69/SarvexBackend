@@ -46,9 +46,14 @@ struct WireEnvelope {
 #[derive(Debug, Clone, Deserialize)]
 struct WireFill {
     ticker: String,
+    // Private fills (exec.fills) carry these; the public md.trade payload does not, and must still decode.
+    #[serde(default)]
     maker_user_id: String,
+    #[serde(default)]
     taker_user_id: String,
+    #[serde(default)]
     maker_order_id: String,
+    #[serde(default)]
     taker_order_id: String,
     price_ticks: i64,
     count: i64,
@@ -436,6 +441,18 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_trade_payload_without_user_fields_decodes() {
+        // The shape marketdata-svc publishes on md.trade.*: no maker/taker user or order ids.
+        let payload = serde_json::json!({
+            "event_id": "fill-9", "global_seq": 9, "contract_seq": 3,
+            "payload": {"ticker": "SX-T", "fill_id": "fill-9", "price_ticks": 41, "count": 2, "aggressor_side": 1, "global_seq": 9}
+        });
+        let decoded: WireEnvelope = serde_json::from_value(payload).expect("public trade must decode");
+        assert_eq!(decoded.payload.ticker, "SX-T");
+        assert!(decoded.payload.maker_user_id.is_empty());
+    }
 
     fn fill() -> WireEnvelope {
         WireEnvelope {

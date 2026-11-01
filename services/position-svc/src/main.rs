@@ -207,16 +207,23 @@ impl Position for PositionService {
                 .push(" AND last_global_seq >= ")
                 .push_bind(request.min_global_seq as i64);
         }
+        if !request.cursor.is_empty() {
+            query.push(" AND user_id > ").push_bind(request.cursor);
+        }
         query.push(" ORDER BY user_id LIMIT ").push_bind(limit);
         let rows = query
             .build()
             .fetch_all(&self.pool)
             .await
             .map_err(internal)?;
-        Ok(Response::new(ListPositionsResponse {
-            positions: rows.iter().map(position_from_row).collect(),
-            next_cursor: String::new(),
-        }))
+        let positions: Vec<_> = rows.iter().map(position_from_row).collect();
+        // A full page means there may be more: hand back the last user id as the cursor.
+        let next_cursor = if positions.len() as i64 == limit {
+            positions.last().map(|position| position.user_id.clone()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(Response::new(ListPositionsResponse { positions, next_cursor }))
     }
 
     async fn get_open_interest(

@@ -62,15 +62,10 @@ impl EventPublisher {
 
     pub async fn publish(&self, subject: String, payload: Vec<u8>) -> anyhow::Result<()> {
         if let Some(context) = &self.retained {
-            // Retention and live delivery are separate concerns. JetStream
-            // stores the event for replay, while core NATS wakes the current
-            // lightweight subscribers that do not use durable consumers.
-            context
-                .publish(subject.clone(), payload.clone().into())
-                .await?
-                .await?;
-            self.client.publish(subject, payload.into()).await?;
-            self.client.flush().await?;
+            // A JetStream publish is stored once and is also delivered to plain core subscribers on the
+            // same subject, so no second core publish is needed (it stored and delivered every event twice).
+            // The awaited ack means it is durable; no flush is needed either.
+            context.publish(subject, payload.into()).await?.await?;
         } else {
             self.client.publish(subject, payload.into()).await?;
             self.client.flush().await?;
