@@ -423,7 +423,7 @@ function App() {
   const refreshBookMarks = useCallback(async (nextPositions = [], nextOrders = []) => {
     const tickers = new Set()
     nextPositions.forEach((position) => {
-      if (position?.ticker) tickers.add(position.ticker)
+      if (position?.ticker && positionQty(position) !== 0) tickers.add(position.ticker)
     })
     nextOrders.forEach((order) => {
       if (order?.ticker && activeOrderStatus(order.status)) tickers.add(order.ticker)
@@ -447,7 +447,7 @@ function App() {
     if (!token) return
     const [balanceBody, positionsBody, ordersBody] = await Promise.all([
       api('/v1/account/balance'),
-      api('/v1/positions?include_closed=false'),
+      api('/v1/positions?include_closed=true'),
       api('/v1/orders?limit=500'),
     ])
     const nextPositions = positionsBody?.positions || []
@@ -808,7 +808,7 @@ function App() {
       try {
         while (Date.now() - startedAt < 45000) {
           await new Promise((resolve) => window.setTimeout(resolve, 1500))
-          const body = await api('/v1/positions?include_closed=false')
+          const body = await api('/v1/positions?include_closed=true')
           const list = body?.positions || []
           setPositions(list)
           const row = list.find((item) => item.ticker === ticker)
