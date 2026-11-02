@@ -15,6 +15,8 @@ import {
   Wifi,
   X,
 } from 'lucide-react'
+import WebSocketPlayground from './ws/WebSocketPlayground.jsx'
+import WebSocketReference from './ws/WebSocketReference.jsx'
 
 const SAMPLE_TICKER = 'SX-FEDDEC-26OCT-H25'
 const SAMPLE_EVENT = 'XEV-STD-ECO-01'
@@ -112,8 +114,10 @@ const API_GROUPS = [
     title: 'WebSocket',
     tone: 'stream',
     items: [
-      { id: 'ws-connect', title: 'Connect and authenticate', kind: 'guide', method: 'WS', path: 'wss://api.sarvaex.com/ws', description: 'Connect to the WebSocket gateway. Public market subscriptions need no credential. Private fills use Authorization: Bearer <token> on the upgrade request.' },
-      { id: 'ws-market', title: 'Market channel', kind: 'guide', method: 'WS', path: 'channel: market', description: 'Subscribe with { op: subscribe, channel: market, ticker }. The server sends a snapshot, then book deltas and anonymized market trades. Apply deltas only when book_seq is exactly one greater than your local sequence.' },
+      { id: 'ws-playground', title: 'WebSocket Playground', kind: 'playground', method: 'WSS', path: 'wss://api.sarvaex.com/ws', description: 'Connect to the live gateway from the browser, send auth / subscribe / unsubscribe / ping operations from spec-generated forms, and inspect every frame.' },
+      { id: 'ws-reference', title: 'WebSocket Reference', kind: 'ws-reference', method: 'WSS', path: 'wss://api.sarvaex.com/ws', description: 'Every message the gateway accepts or emits, generated from docs/asyncapi/sarvaex-ws.yaml.' },
+      { id: 'ws-connect', title: 'Connect and authenticate', kind: 'guide', method: 'WS', path: 'wss://api.sarvaex.com/ws', description: 'Connect to the WebSocket gateway. Public market subscriptions need no credential. Private fills need authentication: send Authorization: Bearer <token> or x-api-key on the upgrade request, or — from a browser — send { op: "auth", token } (or api_key) after the connected frame.' },
+      { id: 'ws-market', title: 'Market channel', kind: 'guide', method: 'WS', path: 'channel: market', description: 'Subscribe with { op: subscribe, channel: market, ticker }. The server sends a snapshot, then book deltas and anonymized market trades. Apply deltas only when book_seq is exactly one greater than your local sequence. Stop with { op: unsubscribe, channel: market, ticker }.' },
       { id: 'ws-private', title: 'Private fills channel', kind: 'guide', method: 'WS', path: 'channel: private', description: 'Subscribe with the authenticated account to receive only your own fills. After a disconnect, reconcile from GET /v1/account/fills using the last global sequence.' },
     ],
   },
@@ -195,8 +199,8 @@ function generatedJavaScript({ method, url, auth, credentialMode, credential, id
   return lines.join('\n')
 }
 
-export default function TradingApiPage({ baseUrl, token }) {
-  const [selectedId, setSelectedId] = useState('guide-overview')
+export default function TradingApiPage({ baseUrl, token, initialItemId = 'guide-overview' }) {
+  const [selectedId, setSelectedId] = useState(() => (API_ITEMS.some((item) => item.id === initialItemId) ? initialItemId : 'guide-overview'))
   const [query, setQuery] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchIndex, setSearchIndex] = useState(0)
@@ -205,9 +209,6 @@ export default function TradingApiPage({ baseUrl, token }) {
   const [drafts, setDrafts] = useState({})
   const [copied, setCopied] = useState('')
   const [codeTab, setCodeTab] = useState('response')
-  const [wsTicker, setWsTicker] = useState(SAMPLE_TICKER)
-  const [wsState, setWsState] = useState({ status: 'disconnected', events: [], error: '' })
-  const wsRef = useRef(null)
   const searchInputRef = useRef(null)
   const referenceRef = useRef(null)
 
@@ -252,35 +253,7 @@ export default function TradingApiPage({ baseUrl, token }) {
   const wsUrl = baseUrl.startsWith('http')
     ? `${baseUrl.replace(/^http/, 'ws')}/ws`
     : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.hostname}:18082/ws`
-
-  const disconnectWebSocket = () => {
-    wsRef.current?.close()
-    wsRef.current = null
-    setWsState((current) => ({ ...current, status: 'disconnected' }))
-  }
-
-  const connectWebSocket = () => {
-    disconnectWebSocket()
-    setWsState({ status: 'connecting', events: [], error: '' })
-    const socket = new WebSocket(wsUrl)
-    wsRef.current = socket
-    socket.onopen = () => {
-      setWsState((current) => ({ ...current, status: 'connected' }))
-      socket.send(JSON.stringify({ op: 'subscribe', channel: 'market', ticker: wsTicker.trim() }))
-    }
-    socket.onmessage = (event) => {
-      let message = event.data
-      try { message = JSON.parse(event.data) } catch { /* keep plain text */ }
-      setWsState((current) => ({ ...current, events: [...current.events, message].slice(-40) }))
-    }
-    socket.onerror = () => setWsState((current) => ({ ...current, status: 'error', error: 'WebSocket connection failed.' }))
-    socket.onclose = () => {
-      wsRef.current = null
-      setWsState((current) => ({ ...current, status: 'disconnected' }))
-    }
-  }
-
-  useEffect(() => () => wsRef.current?.close(), [])
+  const wsIsLocal = /localhost|127\.0\.0\.1/.test(wsUrl)
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -376,15 +349,21 @@ export default function TradingApiPage({ baseUrl, token }) {
           <nav className="api-endpoint-tree" aria-label="API endpoints">
             {filteredGroups.map((group) => <div className="api-tree-group" key={group.title}>
               <div className="api-tree-heading"><ChevronDown size={13} /> <span>{group.title}</span><em>{group.items.length}</em></div>
-              {group.items.map((item) => <button className={`api-tree-item ${selected.id === item.id ? 'active' : ''}`} type="button" key={item.id} onClick={() => selectItem(item)}><span className={`api-method ${item.kind === 'guide' ? 'doc' : item.method.toLowerCase()}`}>{item.kind === 'guide' ? item.method || 'DOC' : item.method}</span><span>{item.title}</span></button>)}
+              {group.items.map((item) => <button className={`api-tree-item ${selected.id === item.id ? 'active' : ''}`} type="button" key={item.id} onClick={() => selectItem(item)}><span className={`api-method ${item.kind === 'guide' ? 'doc' : item.method.toLowerCase() === 'wss' ? 'ws' : item.method.toLowerCase()}`}>{item.kind === 'guide' ? item.method || 'DOC' : item.method}</span><span>{item.title}</span></button>)}
             </div>)}
           </nav>
         </aside>
 
+        {selected.kind === 'playground' ? (
+          <section className="api-docs-reference ws-pg-span" ref={referenceRef}>
+            <div className="api-breadcrumb"><span>{selected.group}</span><ChevronRight size={13} /><span>Playground</span></div>
+            <WebSocketPlayground defaultServerKey={wsIsLocal ? 'local' : 'production'} localUrl={wsIsLocal ? wsUrl : undefined} credentialMode={credentialMode} credential={credential} />
+          </section>
+        ) : (<>
         <section className="api-docs-reference" ref={referenceRef}>
-          <div className="api-breadcrumb"><span>{selected.group}</span><ChevronRight size={13} /><span>{selected.kind === 'guide' ? 'Guide' : 'Endpoint reference'}</span></div>
+          <div className="api-breadcrumb"><span>{selected.group}</span><ChevronRight size={13} /><span>{selected.kind === 'guide' ? 'Guide' : selected.kind === 'ws-reference' ? 'Streaming reference' : 'Endpoint reference'}</span></div>
           <div className="api-reference-heading"><div><h2>{selected.title}</h2>{selected.path ? <div className="api-route"><span className={`api-method ${selected.method.toLowerCase()}`}>{selected.method}</span><code>{selected.path}</code></div> : null}</div><span className={`api-auth-tag ${selected.auth ? 'private' : 'public'}`}>{selected.auth ? <><LockKeyhole size={12} /> Authenticated</> : <><Globe2 size={12} /> Public</>}</span></div>
-          {selected.kind === 'guide' ? <GuideContent item={selected} /> : <EndpointContent item={selected} />}
+          {selected.kind === 'ws-reference' ? <WebSocketReference onOpenPlayground={() => selectItem(API_ITEMS.find((item) => item.id === 'ws-playground'))} /> : selected.kind === 'guide' ? <GuideContent item={selected} /> : <EndpointContent item={selected} />}
           <div className="api-reference-pager"><button type="button" disabled={selectedIndex <= 0} onClick={() => selectRelative(-1)}><small>← Previous</small><span>{API_ITEMS[selectedIndex - 1]?.title || ''}</span></button><button type="button" disabled={selectedIndex >= API_ITEMS.length - 1} onClick={() => selectRelative(1)}><small>Next →</small><span>{API_ITEMS[selectedIndex + 1]?.title || ''}</span></button></div>
         </section>
 
@@ -398,8 +377,9 @@ export default function TradingApiPage({ baseUrl, token }) {
             {selected.idem ? <div className="api-console-block"><div className="api-console-label"><span>Headers</span><button type="button" className="api-inline-button" onClick={() => updateDraft({ idem: randomId('svx') })}>New key</button></div><div className="api-console-kv"><label className="api-console-field"><span>Idempotency-Key</span><input className="mono" value={draft.idem} onChange={(event) => updateDraft({ idem: event.target.value })} /></label></div></div> : null}
             {selected.body ? <div className="api-console-block"><div className="api-console-label"><span>JSON body</span><small>application/json</small></div><textarea className="api-body-editor" value={draft.body} onChange={(event) => updateDraft({ body: event.target.value })} spellCheck="false" /></div> : null}
             <RequestOutput tab={codeTab} onTabChange={setCodeTab} result={draft.result} samples={codeSamples} onCopy={copyText} copied={copied} />
-          </> : selected.method === 'WS' ? <WebSocketConsole wsUrl={wsUrl} ticker={wsTicker} onTickerChange={setWsTicker} state={wsState} onConnect={connectWebSocket} onDisconnect={disconnectWebSocket} /> : <div className="api-console-guide"><Wifi size={20} /><strong>Reference only</strong><p>This section documents the streaming contract. Use the REST console for live requests; connect to the WebSocket URL from your application.</p><code>wss://api.sarvaex.com/ws</code></div>}
+          </> : selected.method === 'WS' || selected.kind === 'ws-reference' ? <div className="api-console-guide"><Wifi size={20} /><strong>Streaming</strong><p>Send auth, subscribe, unsubscribe and ping operations against the live gateway and inspect every frame.</p><button type="button" className="api-run-button ws-open-pg" onClick={() => selectItem(API_ITEMS.find((item) => item.id === 'ws-playground'))}><Wifi size={14} /> Open WebSocket Playground</button><code>{wsUrl}</code></div> : <div className="api-console-guide"><Wifi size={20} /><strong>Reference only</strong><p>This section documents the streaming contract. Use the REST console for live requests; connect to the WebSocket URL from your application.</p><code>wss://api.sarvaex.com/ws</code></div>}
         </aside>
+        </>)}
       </div>
       {searchOpen ? <div className="api-search-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSearchOpen(false) }}><div className="api-search-dialog" role="dialog" aria-modal="true" aria-label="Search API endpoints"><div className="api-search-dialog-input"><Search size={17} /><input ref={searchInputRef} value={query} onChange={(event) => { setQuery(event.target.value); setSearchIndex(0) }} placeholder="Search endpoints, paths, guides" aria-label="Search endpoints, paths, guides" /><button type="button" onClick={() => { setQuery(''); setSearchOpen(false) }} aria-label="Close search"><X size={16} /></button></div><div className="api-search-results">{searchResults.length ? searchResults.map((item, index) => <button type="button" className={`api-search-result ${index === searchIndex ? 'active' : ''}`} key={item.id} onMouseEnter={() => setSearchIndex(index)} onClick={() => selectItem(item)}><span className={`api-method ${item.kind === 'guide' ? 'doc' : item.method.toLowerCase()}`}>{item.kind === 'guide' ? 'DOC' : item.method}</span><strong>{item.title}</strong><small>{item.kind === 'guide' ? item.group : item.path}</small></button>) : <div className="api-search-empty">No matching endpoints or guides.</div>}</div><div className="api-search-footer"><span><kbd>↑</kbd><kbd>↓</kbd> navigate</span><span><kbd>↵</kbd> open</span><span><kbd>esc</kbd> close</span></div></div></div> : null}
     </main>
@@ -446,9 +426,4 @@ function EndpointContent({ item }) {
 
 function FieldTable({ title, fields }) {
   return <div className="api-field-table"><div className="api-section-title"><span>{title}</span><span className="api-muted">{fields.length} fields</span></div>{fields.map((entry) => <div className="api-field-row" key={entry.name}><div><code>{entry.name}</code>{entry.required ? <b>required</b> : null}</div><span>{entry.type}</span><p>{entry.description}</p></div>)}</div>
-}
-
-function WebSocketConsole({ wsUrl, ticker, onTickerChange, state, onConnect, onDisconnect }) {
-  const connected = state.status === 'connected' || state.status === 'connecting'
-  return <div className="api-ws-console"><div className="api-ws-url"><Wifi size={14} /><code>{wsUrl}</code></div><div className="api-console-block"><div className="api-console-label"><span>Public market channel</span><small>no credential required</small></div><label className="api-console-field"><span>ticker</span><input value={ticker} onChange={(event) => onTickerChange(event.target.value)} disabled={connected} /></label></div><div className="api-ws-actions">{connected ? <button className="api-ws-disconnect" type="button" onClick={onDisconnect}>Disconnect</button> : <button className="api-run-button" type="button" onClick={onConnect}><Wifi size={14} /> Connect and subscribe</button>}<span className={`api-ws-state ${state.status}`}>{state.status}</span></div>{state.error ? <p className="api-ws-error">{state.error}</p> : null}<div className="api-ws-log"><div className="api-console-label"><span>Event log</span><small>{state.events.length} events</small></div>{state.events.length ? <pre>{state.events.map((event, index) => `${JSON.stringify(event, null, 2)}${index < state.events.length - 1 ? '\n\n' : ''}`).join('')}</pre> : <div className="api-response-empty">Connect to receive connected, snapshot, delta and trade events.</div>}</div><div className="api-ws-note"><ShieldCheck size={14} /><span>Browser tester covers the public market channel. Private fills require an application WebSocket client that sends the Bearer header during upgrade.</span></div></div>
 }

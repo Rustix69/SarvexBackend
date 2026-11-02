@@ -922,18 +922,58 @@ Local:
 ws://localhost:18082/ws
 ```
 
-Send the Bearer token as an HTTP upgrade header when subscribing to private
-fills:
-
-```http
-Authorization: Bearer <token>
-```
+Every message is a JSON text frame. Client commands carry an `op` field;
+server frames carry a `type` field. The full contract is published as AsyncAPI
+in `docs/asyncapi/sarvaex-ws.yaml`, and the **WebSocket Playground** in the
+Trading API docs lets you exercise it from the browser.
 
 On connection the server sends:
 
 ```json
-{ "type": "connected", "service": "gw-ws" }
+{ "type": "connected", "service": "gw-ws", "protocol": "sarvaex-ws/1", "authenticated": false }
 ```
+
+### Authentication
+
+Public market data needs no credential. Private fills need one, provided in
+either of two ways:
+
+1. On the HTTP upgrade request (native clients):
+
+   ```http
+   Authorization: Bearer <token>
+   ```
+   or `x-api-key: svx_live_…` (the key must carry the `websocket:read` scope).
+
+2. In-band, after `connected` (the only option from a browser, which cannot set
+   upgrade headers):
+
+   ```json
+   { "op": "auth", "token": "<jwt>" }
+   ```
+   or `{ "op": "auth", "api_key": "svx_live_…" }`. The server replies
+
+   ```json
+   { "type": "authenticated", "user_id": "alice_1" }
+   ```
+   or `{ "type": "error", "code": "UNAUTHENTICATED", "message": "…" }`.
+
+### Operations
+
+| `op` | Fields | Reply |
+|---|---|---|
+| `subscribe` | `channel` (`market` \| `private`), `ticker` | `subscribed` (idempotent; a repeat adds `"already_subscribed": true`) |
+| `unsubscribe` | `channel`, `ticker` | `unsubscribed`, or `error NOT_SUBSCRIBED` |
+| `auth` | `token` or `api_key` | `authenticated`, or `error UNAUTHENTICATED` |
+| `ping` | — | `{ "type": "pong", "ts": "<rfc3339>" }` |
+
+Each connection may hold at most `WS_MAX_SUBSCRIPTIONS` subscriptions (default
+50); beyond that the server answers `error SUBSCRIPTION_LIMIT`.
+
+Error frames always carry a stable `code` and a human-readable `message`:
+`INVALID_MESSAGE`, `UNSUPPORTED_OPERATION`, `CHANNEL_REQUIRED`,
+`TICKER_REQUIRED`, `UNKNOWN_CHANNEL`, `UNAUTHENTICATED`, `NOT_SUBSCRIBED`,
+`SUBSCRIPTION_LIMIT`, `SUBSCRIBE_FAILED`, `NATS_UNAVAILABLE`.
 
 ### Subscribe to market data
 

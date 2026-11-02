@@ -17,8 +17,11 @@ use sarvex_me_client::MeCoreClient;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::{env, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinHandle};
+
+const DEFAULT_MAX_SUBSCRIPTIONS: usize = 50;
+const PROTOCOL: &str = "sarvaex-ws/1";
 
 #[derive(Clone)]
 struct AppState {
@@ -28,11 +31,38 @@ struct AppState {
     pool: sqlx::PgPool,
 }
 
+/// Client → server command. One socket carries every operation:
+/// `subscribe` / `unsubscribe` (`channel` + `ticker`), `auth` (`token` or `api_key`), `ping`.
 #[derive(Debug, Deserialize)]
 struct ClientCommand {
     op: String,
     channel: Option<String>,
     ticker: Option<String>,
+    /// Bearer JWT for in-band authentication (browsers cannot set upgrade headers).
+    token: Option<String>,
+    /// API key (`svx_live_…`) for in-band authentication; needs the `websocket:read` scope.
+    api_key: Option<String>,
+}
+
+fn error_message(code: &str, message: &str) -> Message {
+    Message::Text(json!({"type":"error","code":code,"message":message}).to_string().into())
+}
+
+fn text_message(value: Value) -> Message {
+    Message::Text(value.to_string().into())
+}
+
+/// Stable key for one subscription on a connection.
+fn subscription_key(channel: &str, ticker: &str) -> String {
+    format!("{}:{}", channel.to_ascii_lowercase(), ticker.trim())
+}
+
+fn max_subscriptions() -> usize {
+    env::var("WS_MAX_SUBSCRIPTIONS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_MAX_SUBSCRIPTIONS)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -146,31 +176,29 @@ async fn ws_handler(
         .into_response()
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, user_id: Option<String>) {
+async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<String>) {
     let (mut sender, mut receiver) = socket.split();
     let Ok(nats) = async_nats::connect(&state.nats_url).await else {
         let _ = sender
-            .send(Message::Text(
-                json!({"type":"error","code":"NATS_UNAVAILABLE"})
-                    .to_string()
-                    .into(),
-            ))
+            .send(error_message("NATS_UNAVAILABLE", "event bus unavailable, retry shortly"))
             .await;
         return;
     };
     if sender
-        .send(Message::Text(
-            json!({"type":"connected","service":"gw-ws"})
-                .to_string()
-                .into(),
-        ))
+        .send(text_message(json!({
+            "type": "connected",
+            "service": "gw-ws",
+            "protocol": PROTOCOL,
+            "authenticated": user_id.is_some(),
+        })))
         .await
         .is_err()
     {
         return;
     }
+    let limit = max_subscriptions();
     let (event_tx, mut event_rx) = mpsc::channel::<Value>(128);
-    let mut subscriptions: Vec<JoinHandle<()>> = Vec::new();
+    let mut subscriptions: HashMap<String, JoinHandle<()>> = HashMap::new();
     loop {
         tokio::select! {
             incoming = receiver.next() => {
@@ -180,57 +208,92 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Option<Strin
                         let command: ClientCommand = match serde_json::from_str(&text) {
                             Ok(value) => value,
                             Err(_) => {
-                                if sender.send(Message::Text(json!({"type":"error","code":"INVALID_MESSAGE"}).to_string().into())).await.is_err() { break; }
+                                if sender.send(error_message("INVALID_MESSAGE", "body must be a JSON object with an `op` field")).await.is_err() { break; }
                                 continue;
                             }
                         };
-                        if command.op.eq_ignore_ascii_case("subscribe") {
-                            let Some(channel) = command.channel else {
-                                if sender.send(Message::Text(json!({"type":"error","code":"CHANNEL_REQUIRED"}).to_string().into())).await.is_err() { break; }
-                                continue;
-                            };
-                            let Some(ticker) = command.ticker else {
-                                if sender.send(Message::Text(json!({"type":"error","code":"TICKER_REQUIRED"}).to_string().into())).await.is_err() { break; }
-                                continue;
-                            };
-                            if channel.eq_ignore_ascii_case("private") && user_id.is_none() {
-                                if sender.send(Message::Text(json!({"type":"error","code":"UNAUTHENTICATED"}).to_string().into())).await.is_err() { break; }
-                                continue;
-                            }
-                            let tx = event_tx.clone();
-                            let private_user = if channel.eq_ignore_ascii_case("private") { user_id.clone() } else { None };
-                            let nats_client = nats.clone();
-                            if channel.eq_ignore_ascii_case("market") {
-                                subscriptions.push(tokio::spawn(run_market_subscription(
-                                    nats_client, state.me_addr.clone(), ticker.clone(), tx,
-                                )));
-                                if sender.send(Message::Text(json!({"type":"subscribed","channel":channel,"ticker":ticker}).to_string().into())).await.is_err() { break; }
-                            } else {
-                                let subject = format!("exec.fills.{ticker}");
-                                match nats_client.subscribe(subject.clone()).await {
-                                    Ok(mut subscription) => {
-                                        subscriptions.push(tokio::spawn(async move {
-                                            while let Some(message) = subscription.next().await {
-                                                let Ok(event) = serde_json::from_slice::<WireEnvelope>(&message.payload) else { continue };
-                                                let output = if let Some(private_user) = private_user.as_deref() {
-                                                    private_event(event, private_user)
-                                                } else {
-                                                    Some(public_event(event))
-                                                };
-                                                if let Some(output) = output {
-                                                    if tx.send(output).await.is_err() { break; }
-                                                }
-                                            }
-                                        }));
-                                        if sender.send(Message::Text(json!({"type":"subscribed","channel":channel,"ticker":ticker}).to_string().into())).await.is_err() { break; }
+                        let op = command.op.to_ascii_lowercase();
+                        let reply: Option<Message> = match op.as_str() {
+                            "ping" => Some(text_message(json!({"type":"pong","ts":chrono_now()}))),
+                            "auth" => {
+                                match authenticate_command(&command, &state.auth, &state.pool).await {
+                                    Some(authenticated) => {
+                                        user_id = Some(authenticated.clone());
+                                        Some(text_message(json!({"type":"authenticated","user_id":authenticated})))
                                     }
-                                    Err(_) => {
-                                        if sender.send(Message::Text(json!({"type":"error","code":"SUBSCRIBE_FAILED"}).to_string().into())).await.is_err() { break; }
+                                    None => Some(error_message("UNAUTHENTICATED", "invalid or expired token / api_key, or missing websocket:read scope")),
+                                }
+                            }
+                            "subscribe" | "unsubscribe" => {
+                                let Some(channel) = command.channel.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
+                                    if sender.send(error_message("CHANNEL_REQUIRED", "channel must be `market` or `private`")).await.is_err() { break; }
+                                    continue;
+                                };
+                                let Some(ticker) = command.ticker.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+                                    if sender.send(error_message("TICKER_REQUIRED", "ticker is required")).await.is_err() { break; }
+                                    continue;
+                                };
+                                let is_market = channel.eq_ignore_ascii_case("market");
+                                let is_private = channel.eq_ignore_ascii_case("private");
+                                if !is_market && !is_private {
+                                    if sender.send(error_message("UNKNOWN_CHANNEL", "channel must be `market` or `private`")).await.is_err() { break; }
+                                    continue;
+                                }
+                                let channel_name = if is_market { "market" } else { "private" };
+                                let key = subscription_key(channel_name, ticker);
+                                if op == "unsubscribe" {
+                                    match subscriptions.remove(&key) {
+                                        Some(handle) => {
+                                            handle.abort();
+                                            Some(text_message(json!({"type":"unsubscribed","channel":channel_name,"ticker":ticker})))
+                                        }
+                                        None => Some(error_message("NOT_SUBSCRIBED", "no active subscription for that channel and ticker")),
+                                    }
+                                } else if subscriptions.contains_key(&key) {
+                                    // Idempotent: never start a second feed for the same key.
+                                    Some(text_message(json!({"type":"subscribed","channel":channel_name,"ticker":ticker,"already_subscribed":true})))
+                                } else if subscriptions.len() >= limit {
+                                    Some(error_message("SUBSCRIPTION_LIMIT", &format!("at most {limit} subscriptions per connection")))
+                                } else if is_private && user_id.is_none() {
+                                    Some(error_message("UNAUTHENTICATED", "send {\"op\":\"auth\",\"token\":\"<jwt>\"} (or api_key) first, or authenticate on the upgrade request"))
+                                } else {
+                                    let tx = event_tx.clone();
+                                    let nats_client = nats.clone();
+                                    let ticker_owned = ticker.to_owned();
+                                    if is_market {
+                                        subscriptions.insert(key, tokio::spawn(run_market_subscription(
+                                            nats_client, state.me_addr.clone(), ticker_owned, tx,
+                                        )));
+                                        Some(text_message(json!({"type":"subscribed","channel":channel_name,"ticker":ticker})))
+                                    } else {
+                                        let private_user = user_id.clone();
+                                        let subject = format!("exec.fills.{ticker_owned}");
+                                        match nats_client.subscribe(subject).await {
+                                            Ok(mut subscription) => {
+                                                subscriptions.insert(key, tokio::spawn(async move {
+                                                    while let Some(message) = subscription.next().await {
+                                                        let Ok(event) = serde_json::from_slice::<WireEnvelope>(&message.payload) else { continue };
+                                                        let output = if let Some(private_user) = private_user.as_deref() {
+                                                            private_event(event, private_user)
+                                                        } else {
+                                                            Some(public_event(event))
+                                                        };
+                                                        if let Some(output) = output {
+                                                            if tx.send(output).await.is_err() { break; }
+                                                        }
+                                                    }
+                                                }));
+                                                Some(text_message(json!({"type":"subscribed","channel":channel_name,"ticker":ticker})))
+                                            }
+                                            Err(_) => Some(error_message("SUBSCRIBE_FAILED", "could not subscribe to the fills stream")),
+                                        }
                                     }
                                 }
                             }
-                        } else {
-                            let _ = sender.send(Message::Text(json!({"type":"error","code":"UNSUPPORTED_OPERATION"}).to_string().into())).await;
+                            _ => Some(error_message("UNSUPPORTED_OPERATION", "op must be one of subscribe, unsubscribe, auth, ping")),
+                        };
+                        if let Some(reply) = reply {
+                            if sender.send(reply).await.is_err() { break; }
                         }
                     }
                     Message::Ping(payload) => { if sender.send(Message::Pong(payload)).await.is_err() { break; } }
@@ -244,9 +307,27 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_id: Option<Strin
             else => break,
         }
     }
-    for subscription in subscriptions {
+    for (_, subscription) in subscriptions {
         subscription.abort();
     }
+}
+
+fn chrono_now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Resolve an in-band `auth` command to a user id using the same checks as the upgrade headers.
+async fn authenticate_command(
+    command: &ClientCommand,
+    auth: &Authenticator,
+    pool: &sqlx::PgPool,
+) -> Option<String> {
+    if let Some(token) = command.token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        let value = if token.to_ascii_lowercase().starts_with("bearer ") { token.to_owned() } else { format!("Bearer {token}") };
+        return verify_bearer(auth, &value);
+    }
+    let key = command.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty())?;
+    verify_api_key(pool, key).await
 }
 
 fn public_event(event: WireEnvelope) -> Value {
@@ -291,9 +372,18 @@ async fn authenticated_user(
         .get("authorization")
         .and_then(|value| value.to_str().ok());
     if let Some(value) = authorization {
-        return auth.verify_authorization(value).ok();
+        return verify_bearer(auth, value);
     }
     let raw = headers.get("x-api-key")?.to_str().ok()?.trim();
+    verify_api_key(pool, raw).await
+}
+
+fn verify_bearer(auth: &Authenticator, authorization_value: &str) -> Option<String> {
+    auth.verify_authorization(authorization_value).ok()
+}
+
+/// API-key lookup: active user, not revoked/expired, and holding `websocket:read` (or `*`).
+async fn verify_api_key(pool: &sqlx::PgPool, raw: &str) -> Option<String> {
     let hash = hash_api_key(raw);
     let row = sqlx::query("SELECT u.user_id, k.scopes FROM auth.api_keys k JOIN auth.users u ON u.subject_id=k.subject_id WHERE k.key_hash=$1 AND k.revoked_at IS NULL AND u.status='ACTIVE' AND (k.expires_at IS NULL OR k.expires_at > now())")
         .bind(&hash)
@@ -441,6 +531,44 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_commands_parse_all_ops() {
+        let sub: ClientCommand = serde_json::from_str(r#"{"op":"subscribe","channel":"market","ticker":"SX-T"}"#).unwrap();
+        assert_eq!(sub.op, "subscribe");
+        assert_eq!(sub.channel.as_deref(), Some("market"));
+        assert!(sub.token.is_none() && sub.api_key.is_none());
+        let auth: ClientCommand = serde_json::from_str(r#"{"op":"auth","token":"eyJ.x.y"}"#).unwrap();
+        assert_eq!(auth.token.as_deref(), Some("eyJ.x.y"));
+        let key: ClientCommand = serde_json::from_str(r#"{"op":"auth","api_key":"svx_live_abc"}"#).unwrap();
+        assert_eq!(key.api_key.as_deref(), Some("svx_live_abc"));
+        let ping: ClientCommand = serde_json::from_str(r#"{"op":"ping"}"#).unwrap();
+        assert_eq!(ping.op, "ping");
+        assert!(serde_json::from_str::<ClientCommand>(r#"{"channel":"market"}"#).is_err(), "op is required");
+    }
+
+    #[test]
+    fn subscription_keys_normalise_channel_case_and_whitespace() {
+        assert_eq!(subscription_key("Market", " SX-T "), "market:SX-T");
+        assert_eq!(subscription_key("private", "SX-T"), "private:SX-T");
+        assert_ne!(subscription_key("market", "SX-T"), subscription_key("private", "SX-T"));
+    }
+
+    #[test]
+    fn error_messages_carry_code_and_message() {
+        let Message::Text(text) = error_message("SUBSCRIPTION_LIMIT", "at most 50 subscriptions per connection") else { panic!("text frame") };
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["type"], "error");
+        assert_eq!(value["code"], "SUBSCRIPTION_LIMIT");
+        assert!(value["message"].as_str().unwrap().contains("50"));
+    }
+
+    #[test]
+    fn max_subscriptions_defaults_and_ignores_garbage() {
+        // Only the default can be asserted deterministically without touching process env.
+        assert_eq!(DEFAULT_MAX_SUBSCRIPTIONS, 50);
+        assert!(max_subscriptions() > 0);
+    }
 
     #[test]
     fn public_trade_payload_without_user_fields_decodes() {

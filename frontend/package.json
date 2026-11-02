@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "gen:ws-spec": "node scripts/gen-ws-spec.mjs",
+    "test": "node --test src/**/*.test.js",
+    "mock:ws": "node scripts/mock-ws-gateway.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.9",
@@ -35,6 +38,8 @@
     "eslint-plugin-react-refresh": "^0.5.2",
     "globals": "^17.6.0",
     "tailwindcss": "^4.3.0",
-    "vite": "^8.0.12"
+    "vite": "^8.0.12",
+    "ws": "^8.22.1",
+    "yaml": "^2.9.1"
   }
 }

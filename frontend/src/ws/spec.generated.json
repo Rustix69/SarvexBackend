@@ -1,0 +1,791 @@
+{
+  "generatedFrom": "docs/asyncapi/sarvaex-ws.yaml",
+  "info": {
+    "title": "SarvaEX WebSocket API",
+    "version": "1.0.0",
+    "description": "One WebSocket connection (`gw-ws`) carries every message. Clients send small JSON\ncommands with an `op` field; the server replies and streams events that carry a `type`\nfield. Prices are integer `price_ticks`, sizes are whole contracts.\n\nPublic market data needs no credential. Private fills need authentication, either on\nthe HTTP upgrade (`Authorization: Bearer <jwt>` or `x-api-key`) or in-band with the\n`auth` operation, which is the only option from a browser.\n"
+  },
+  "servers": [
+    {
+      "key": "production",
+      "title": "Production",
+      "summary": "Live exchange. Demo accounts are funded via POST /v1/demo/deposits/credit.",
+      "protocol": "wss",
+      "host": "api.sarvaex.com",
+      "pathname": "/ws",
+      "url": "wss://api.sarvaex.com/ws"
+    },
+    {
+      "key": "local",
+      "title": "Local (docker compose)",
+      "summary": "services/docker-compose.yml gw-ws on port 18082.",
+      "protocol": "ws",
+      "host": "localhost:18082",
+      "pathname": "/ws",
+      "url": "ws://localhost:18082/ws"
+    }
+  ],
+  "channel": {
+    "key": "main",
+    "title": "SarvaEX",
+    "description": "Single channel for authentication, subscriptions and all market/private updates.",
+    "address": "/ws"
+  },
+  "messages": [
+    {
+      "key": "auth",
+      "name": "auth",
+      "title": "Authenticate",
+      "summary": "Authenticate this connection in-band (required for the private channel from browsers)",
+      "description": "Provide exactly one of `token` (a Bearer JWT from POST /v1/auth/login) or `api_key` (an API key carrying the `websocket:read` scope). On success the server replies `authenticated`; the credential is never echoed back.\n",
+      "direction": "send",
+      "private": true,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "auth"
+          ],
+          "description": "Operation name",
+          "required": true
+        },
+        {
+          "name": "token",
+          "type": "string",
+          "format": "password",
+          "description": "Bearer JWT (without the \"Bearer \" prefix)",
+          "required": false
+        },
+        {
+          "name": "api_key",
+          "type": "string",
+          "format": "password",
+          "description": "API key",
+          "required": false
+        }
+      ],
+      "example": {
+        "op": "auth",
+        "token": "<jwt>"
+      }
+    },
+    {
+      "key": "subscribe_market",
+      "name": "market",
+      "title": "Subscribe market",
+      "summary": "Subscribe to the public order book and trades for one contract",
+      "description": "The server replies `subscribed`, then sends one `market_book_snapshot` followed by `market_book_delta` and `market_trade` events. Apply a delta only when its `book_seq` is exactly one greater than the last applied; otherwise resubscribe to get a fresh snapshot.\n",
+      "direction": "send",
+      "private": false,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "subscribe",
+            "unsubscribe"
+          ],
+          "description": "subscribe to start",
+          "required": true
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "market"
+          ],
+          "description": "Public market data channel",
+          "required": true
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "Contract ticker, e.g. \"SX-FEDDEC-26OCT-H25\"",
+          "required": true,
+          "examples": [
+            "SX-FEDDEC-26OCT-H25"
+          ]
+        }
+      ],
+      "example": {
+        "op": "subscribe",
+        "channel": "market",
+        "ticker": "SX-FEDDEC-26OCT-H25"
+      }
+    },
+    {
+      "key": "subscribe_private",
+      "name": "private",
+      "title": "Subscribe private fills",
+      "summary": "Subscribe to your own fills for one contract (authenticated)",
+      "description": "Requires authentication (upgrade headers or the `auth` operation). The server sends `private_fill` events for fills where you were maker or taker; other users' fills are filtered out.\n",
+      "direction": "send",
+      "private": true,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "subscribe",
+            "unsubscribe"
+          ],
+          "description": "",
+          "required": true
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "private"
+          ],
+          "description": "Private fills channel",
+          "required": true
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "Contract ticker",
+          "required": true
+        }
+      ],
+      "example": {
+        "op": "subscribe",
+        "channel": "private",
+        "ticker": "SX-FEDDEC-26OCT-H25"
+      }
+    },
+    {
+      "key": "ping",
+      "name": "ping",
+      "title": "Ping",
+      "summary": "Application-level ping; the server answers with pong",
+      "description": "",
+      "direction": "send",
+      "private": false,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "ping"
+          ],
+          "description": "",
+          "required": true
+        }
+      ],
+      "example": {
+        "op": "ping"
+      }
+    },
+    {
+      "key": "connected",
+      "name": "connected",
+      "title": "Connected",
+      "summary": "First frame after the socket opens",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "connected"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "service",
+          "type": "string",
+          "enum": [
+            "gw-ws"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "protocol",
+          "type": "string",
+          "description": "Protocol identifier",
+          "required": false
+        },
+        {
+          "name": "authenticated",
+          "type": "boolean",
+          "description": "True when the upgrade request carried a valid credential",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "connected",
+        "service": "gw-ws",
+        "protocol": "sarvaex-ws/1",
+        "authenticated": false
+      }
+    },
+    {
+      "key": "authenticated",
+      "name": "authenticated",
+      "title": "Authenticated",
+      "summary": "Reply to a successful auth operation",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "authenticated"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "user_id",
+          "type": "string",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "authenticated",
+        "user_id": "alice_1"
+      }
+    },
+    {
+      "key": "subscribed",
+      "name": "subscribed",
+      "title": "Subscribed",
+      "summary": "Acknowledges a subscribe operation",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "subscribed"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "market",
+            "private"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "already_subscribed",
+          "type": "boolean",
+          "description": "Present when the subscription already existed (idempotent subscribe)",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "subscribed",
+        "channel": "market",
+        "ticker": "SX-FEDDEC-26OCT-H25"
+      }
+    },
+    {
+      "key": "unsubscribed",
+      "name": "unsubscribed",
+      "title": "Unsubscribed",
+      "summary": "Acknowledges an unsubscribe operation",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "unsubscribed"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "market",
+            "private"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "unsubscribed",
+        "channel": "market",
+        "ticker": "SX-FEDDEC-26OCT-H25"
+      }
+    },
+    {
+      "key": "pong",
+      "name": "pong",
+      "title": "Pong",
+      "summary": "Reply to ping",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "pong"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ts",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "pong",
+        "ts": "2026-09-25T09:10:00.000Z"
+      }
+    },
+    {
+      "key": "market_book_snapshot",
+      "name": "market_book_snapshot",
+      "title": "Order book snapshot",
+      "summary": "Full book after subscribing; binary books are quoted in YES prices",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "market_book_snapshot"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "seq",
+          "type": "integer",
+          "description": "Contract sequence at snapshot time",
+          "required": false
+        },
+        {
+          "name": "book_seq",
+          "type": "integer",
+          "description": "Book sequence; deltas continue from here",
+          "required": false
+        },
+        {
+          "name": "bids",
+          "type": "array",
+          "description": "",
+          "required": false,
+          "items": {
+            "type": "object",
+            "properties": {
+              "price_ticks": {
+                "type": "integer"
+              },
+              "total_qty": {
+                "type": "integer"
+              },
+              "order_count": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "name": "asks",
+          "type": "array",
+          "description": "",
+          "required": false,
+          "items": {
+            "type": "object",
+            "properties": {
+              "price_ticks": {
+                "type": "integer"
+              },
+              "total_qty": {
+                "type": "integer"
+              },
+              "order_count": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      ],
+      "example": {
+        "type": "market_book_snapshot",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "seq": 8200,
+        "book_seq": 8200,
+        "bids": [
+          {
+            "price_ticks": 49,
+            "total_qty": 120,
+            "order_count": 3
+          }
+        ],
+        "asks": [
+          {
+            "price_ticks": 51,
+            "total_qty": 96,
+            "order_count": 2
+          }
+        ]
+      }
+    },
+    {
+      "key": "market_book_delta",
+      "name": "market_book_delta",
+      "title": "Order book delta",
+      "summary": "One price level changed; new_total_qty is authoritative",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "market_book_delta"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "event_id",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "global_seq",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "contract_seq",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "book_seq",
+          "type": "integer",
+          "description": "Apply only when this equals your last book_seq + 1",
+          "required": false
+        },
+        {
+          "name": "book_side",
+          "type": "string",
+          "enum": [
+            "BID",
+            "ASK"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "side",
+          "type": "integer",
+          "description": "Protobuf Side enum of the resting order",
+          "required": false
+        },
+        {
+          "name": "price_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "qty_delta",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "new_total_qty",
+          "type": "integer",
+          "description": "Resulting quantity at this level (0 removes the level)",
+          "required": false
+        },
+        {
+          "name": "new_order_count",
+          "type": "integer",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "market_book_delta",
+        "event_id": "evt-1",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "global_seq": 8201,
+        "contract_seq": 1,
+        "book_seq": 8201,
+        "book_side": "BID",
+        "side": 1,
+        "price_ticks": 49,
+        "qty_delta": -20,
+        "new_total_qty": 100,
+        "new_order_count": 2
+      }
+    },
+    {
+      "key": "market_trade",
+      "name": "market_trade",
+      "title": "Market trade",
+      "summary": "Anonymised public fill",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "market_trade"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "event_id",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "global_seq",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "contract_seq",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "price_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "count",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "aggressor_side",
+          "type": "integer",
+          "description": "Protobuf Side enum of the taker",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "market_trade",
+        "event_id": "evt-2",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "global_seq": 8202,
+        "contract_seq": 2,
+        "price_ticks": 51,
+        "count": 3,
+        "aggressor_side": 1
+      }
+    },
+    {
+      "key": "private_fill",
+      "name": "private_fill",
+      "title": "Private fill",
+      "summary": "One of your own fills (maker or taker)",
+      "description": "",
+      "direction": "receive",
+      "private": true,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "private_fill"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "event_id",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "global_seq",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "contract_seq",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "order_id",
+          "type": "string",
+          "description": "Your order that filled",
+          "required": false
+        },
+        {
+          "name": "role",
+          "type": "string",
+          "enum": [
+            "maker",
+            "taker"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "price_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "count",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "aggressor_side",
+          "type": "integer",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "private_fill",
+        "event_id": "evt-5",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "global_seq": 8205,
+        "contract_seq": 5,
+        "order_id": "ord-123",
+        "role": "taker",
+        "price_ticks": 51,
+        "count": 1,
+        "aggressor_side": 1
+      }
+    },
+    {
+      "key": "error",
+      "name": "error",
+      "title": "Error",
+      "summary": "Any failed operation",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "error"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "code",
+          "type": "string",
+          "enum": [
+            "INVALID_MESSAGE",
+            "UNSUPPORTED_OPERATION",
+            "CHANNEL_REQUIRED",
+            "TICKER_REQUIRED",
+            "UNKNOWN_CHANNEL",
+            "UNAUTHENTICATED",
+            "NOT_SUBSCRIBED",
+            "SUBSCRIPTION_LIMIT",
+            "SUBSCRIBE_FAILED",
+            "NATS_UNAVAILABLE"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "error",
+        "code": "UNAUTHENTICATED",
+        "message": "send {\"op\":\"auth\",\"token\":\"<jwt>\"} first"
+      }
+    }
+  ]
+}
