@@ -20,7 +20,7 @@
 //! Accounts on single-contract events are not logged: cross margin cannot differ there.
 
 use crate::portfolio::{
-    self, instrument_from_row, stored_unit_order, ContractRow, EventExposure, EventRow,
+    self, entered_unit_order, instrument_from_row, stored_unit_order, ContractRow, EventExposure, EventRow,
 };
 use crate::RiskService;
 use sqlx::Row;
@@ -258,7 +258,7 @@ impl RiskService {
         let mut orders: BTreeMap<(String, String), Vec<ShadowOrder>> = BTreeMap::new();
         for (ticker, event_ticker) in &tickers {
             let rows = sqlx::query(
-                "SELECT o.user_id, o.side, o.action, o.price_ticks, GREATEST(o.count - o.filled_count - o.cancelled_count - o.expired_count, 0)::BIGINT AS remaining, COALESCE(o.hold_amount_micro_usdc, 0)::BIGINT AS hold FROM orders.orders o WHERE o.ticker = $1 AND o.status IN ('PENDING','OPEN','PARTIAL') ORDER BY o.created_at, o.order_id",
+                "SELECT o.user_id, (c.kind::TEXT = 'BINARY') AS is_binary, c.payout_ticks, o.side, o.action, o.price_ticks, GREATEST(o.count - o.filled_count - o.cancelled_count - o.expired_count, 0)::BIGINT AS remaining, COALESCE(o.hold_amount_micro_usdc, 0)::BIGINT AS hold FROM orders.orders o JOIN refdata.contracts c ON c.ticker = o.ticker WHERE o.ticker = $1 AND o.status IN ('PENDING','OPEN','PARTIAL') ORDER BY o.created_at, o.order_id",
             )
             .bind(ticker)
             .fetch_all(&self.pool)
@@ -269,7 +269,9 @@ impl RiskService {
                 if remaining <= 0 {
                     continue;
                 }
-                let (unit_qty, price_ticks) = stored_unit_order(
+                let (unit_qty, price_ticks) = entered_unit_order(
+                    row.get("is_binary"),
+                    row.get("payout_ticks"),
                     row.get("side"),
                     row.get("action"),
                     row.get("price_ticks"),

@@ -12,18 +12,14 @@
 //! * `position.positions.net_qty` is a signed YES/LONG quantity: position-svc
 //!   applies `signed_delta`, so a NO BUY fill makes it negative and a SHORT
 //!   BUY fill makes it negative.
-//! * `orders.orders.price_ticks` is stored exactly as entered, and me-core
-//!   books every order on the contract's single book at that price, as a buy
-//!   when `(side is YES or LONG) == (action is BUY)`. So a stored "NO BUY at 20"
-//!   executes today as a YES sell at 20, not at 80. [`stored_unit_order`]
-//!   mirrors that execution, because it is what the account is exposed to.
-//! * The API means a NO price in NO terms ("NO at 20" = YES at 80). Prefix fix 4
-//!   normalises NO to YES at `payout_ticks - p` (and SHORT to LONG at the same
-//!   price) before an order is stored or routed; [`entered_unit_order`] is that
-//!   mapping, used for previews of orders as the user enters them. Once fix 4
-//!   ships, stored orders are all YES/LONG and the two mappings agree.
-//! * position-svc's display cost basis flips NO prices to `100 - p`, which
-//!   disagrees with me-core's execution today; fix 4 removes the disagreement.
+//! * `orders.orders.price_ticks` is stored as entered, in the order's own outcome's terms
+//!   (Kalshi): a NO price q is booked on the contract's single YES book at
+//!   `payout_ticks - q` (order-router's `book_price`). [`entered_unit_order`] is that
+//!   mapping, and is used for previews, reserves and for margining stored working orders.
+//! * Fills carry the YES-book price. [`stored_unit_order`] turns a side and action into a
+//!   signed quantity at that price as is, so it is only used with fill prices.
+//! * position-svc's cost basis takes the fill price as the YES-equivalent cost, so it no
+//!   longer flips NO prices.
 
 use sarvex_contracts::sarvex::v1::{Action, EventMarginSummary, Side};
 pub use sarvex_domain::margin::listing::parse_payoff_rule;
@@ -88,8 +84,8 @@ impl EventExposure {
     }
 }
 
-/// A stored working order as me-core executes it today: `(signed unit qty, price)`.
-/// The stored price is used as is; see the module header.
+/// A side and action at a YES-book price (a fill price), as `(signed unit qty, price)`.
+/// The price is used as is; for an order's own price use [`entered_unit_order`].
 pub fn stored_unit_order(side: i32, action: i32, price_ticks: i64, remaining: i64) -> (i64, i64) {
     let positive_side = side == Side::Yes as i32 || side == Side::Long as i32;
     let buy = action == Action::Buy as i32;

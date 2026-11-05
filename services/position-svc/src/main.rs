@@ -22,7 +22,9 @@ use tonic::{
 };
 
 const CONSUMER_NAME: &str = "position-svc.exec.fills";
-const STREAM_NAME: &str = "exec.fills.*";
+// `>` rather than `*`: tickers may contain dots (SX-HIGHNY-26OCT15-B64.5),
+// which NATS treats as token separators.
+const STREAM_NAME: &str = "exec.fills.>";
 
 #[derive(Clone)]
 struct PositionService {
@@ -276,7 +278,7 @@ async fn run_fill_consumer(
                 continue;
             }
         };
-        let mut subscription = match client.subscribe("exec.fills.*".to_owned()).await {
+        let mut subscription = match client.subscribe(STREAM_NAME.to_owned()).await {
             Ok(subscription) => subscription,
             Err(error) => {
                 tracing::warn!(error = %error, "position NATS subscription failed");
@@ -286,6 +288,10 @@ async fn run_fill_consumer(
         };
         tracing::info!(consumer = CONSUMER_NAME, "position fill consumer connected");
         while let Some(message) = subscription.next().await {
+            // Per-user fan-out subjects are not fills of a contract.
+            if message.subject.starts_with("exec.fills.user.") {
+                continue;
+            }
             let event: WireEnvelope = match serde_json::from_slice(&message.payload) {
                 Ok(event) => event,
                 Err(error) => {
@@ -528,12 +534,12 @@ async fn apply_position_delta(
     Ok(())
 }
 
-fn normalized_position_price(side: i32, price_ticks: i64) -> i64 {
-    if side == sarvex_contracts::sarvex::v1::Side::No as i32 {
-        100_i64.saturating_sub(price_ticks)
-    } else {
-        price_ticks
-    }
+/// YES-equivalent price of a fill for the position's cost basis. A fill's
+/// price_ticks is the YES-book price me-core executed at (order-router quotes
+/// NO orders in NO terms but converts them before matching), so it is already
+/// YES-equivalent for every leg: buying NO at 40 is selling YES at 60.
+fn normalized_position_price(_side: i32, price_ticks: i64) -> i64 {
+    price_ticks
 }
 
 fn update_cost_basis(
@@ -668,8 +674,9 @@ mod tests {
     }
 
     #[test]
-    fn no_side_uses_yes_equivalent_price() {
+    fn fill_prices_are_already_yes_equivalent() {
+        // A NO buyer at 40 traded at YES 60: short 1 YES at 60.
         assert_eq!(normalized_position_price(1, 60), 60);
-        assert_eq!(normalized_position_price(2, 60), 40);
+        assert_eq!(normalized_position_price(2, 60), 60);
     }
 }

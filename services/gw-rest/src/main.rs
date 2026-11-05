@@ -1205,8 +1205,23 @@ async fn get_orderbook(
     Query(query): Query<OrderBookQuery>,
 ) -> Response {
     let depth = query.depth.unwrap_or(20).clamp(1, 100);
+    // The YES/NO view needs the contract kind; without it the plain YES book
+    // is still returned.
+    let mut refdata = state.refdata.clone();
+    let binary = rpc(refdata.get_contract(GetContractRequest {
+        ticker: ticker.clone(),
+    }))
+    .await
+    .map(|contract| contract.kind == ContractKind::Binary as i32)
+    .unwrap_or(false);
     match state.me.get_book_snapshot(ticker, depth).await {
-        Ok(snapshot) => Json(book_snapshot_json(&snapshot)).into_response(),
+        Ok(snapshot) => {
+            let mut body = book_snapshot_json(&snapshot);
+            if binary {
+                add_outcome_books(&mut body, &snapshot);
+            }
+            Json(body).into_response()
+        }
         Err(error) => me_core_error(error),
     }
 }
@@ -2619,13 +2634,25 @@ fn action_value(value: &str) -> Option<i32> {
     }
 }
 
+/// Limit price for a market order, on the YES book. A NO buy is a YES sell, so it takes YES
+/// bids and its protection price is computed on that side of the YES book. The result is
+/// already a YES-book price, which is why `normalize_order_side` does not complement it.
 fn market_protection_price(
-    _side: i32,
+    side: i32,
     action: i32,
     contract: &Contract,
     snapshot: &BookSnapshot,
 ) -> Result<i64, String> {
-    let action_is_buy = action == Action::Buy as i32;
+    market_protection_book_price(side, action, contract, snapshot)
+}
+
+fn market_protection_book_price(
+    side: i32,
+    action: i32,
+    contract: &Contract,
+    snapshot: &BookSnapshot,
+) -> Result<i64, String> {
+    let action_is_buy = sarvex_me_client::is_buy(side, action);
     let best = if action_is_buy {
         snapshot.asks.first().map(|level| level.price_ticks)
     } else {
@@ -2820,6 +2847,13 @@ fn fill_json(fill: &Fill) -> Value {
     json!({"fill_id":fill.fill_id,"order_id":fill.order_id,"ticker":fill.ticker,"price_ticks":fill.price_ticks,"count":fill.count,"aggressor_side":enum_name(Side::try_from(fill.aggressor_side).ok()),"fee_micro_usdc":fill.fee_micro_usdc,"ts":timestamp_json(fill.ts.as_ref()),"seq":fill.seq})
 }
 fn fill_record_json(fill: &sarvex_contracts::sarvex::v1::FillRecord) -> Value {
+    let (yes_price, no_price) = outcome_prices_json(fill.maker_side, fill.taker_side, fill.price_ticks);
+    let mut value = fill_record_core_json(fill);
+    value["yes_price_ticks"] = yes_price;
+    value["no_price_ticks"] = no_price;
+    value
+}
+fn fill_record_core_json(fill: &sarvex_contracts::sarvex::v1::FillRecord) -> Value {
     json!({"fill_id":fill.fill_id,"ticker":fill.ticker,"global_seq":fill.global_seq,"contract_seq":fill.contract_seq,"maker_order_id":fill.maker_order_id,"taker_order_id":fill.taker_order_id,"maker_user_id":fill.maker_user_id,"taker_user_id":fill.taker_user_id,"maker_side":enum_name(Side::try_from(fill.maker_side).ok()),"maker_action":enum_name(Action::try_from(fill.maker_action).ok()),"taker_side":enum_name(Side::try_from(fill.taker_side).ok()),"taker_action":enum_name(Action::try_from(fill.taker_action).ok()),"price_ticks":fill.price_ticks,"count":fill.count,"aggressor_side":enum_name(Side::try_from(fill.aggressor_side).ok()),"maker_fee_micro_usdc":fill.maker_fee_micro_usdc,"taker_fee_micro_usdc":fill.taker_fee_micro_usdc,"ts":timestamp_json(fill.ts.as_ref())})
 }
 fn private_fill_record_json(
@@ -2845,6 +2879,7 @@ fn private_fill_record_json(
     } else {
         return None;
     };
+    let (yes_price, no_price) = outcome_prices_json(fill.maker_side, fill.taker_side, fill.price_ticks);
     Some(json!({
         "fill_id": fill.fill_id,
         "ticker": fill.ticker,
@@ -2855,6 +2890,10 @@ fn private_fill_record_json(
         "side": enum_name(Side::try_from(side).ok()),
         "action": enum_name(Action::try_from(action).ok()),
         "price_ticks": fill.price_ticks,
+        "yes_price_ticks": yes_price,
+        "no_price_ticks": no_price,
+        // What this user paid or received per contract, in their side's terms.
+        "outcome_price_ticks": if side == Side::No as i32 { sarvex_me_client::BINARY_PAYOUT_TICKS - fill.price_ticks } else { fill.price_ticks },
         "count": fill.count,
         "aggressor_side": enum_name(Side::try_from(fill.aggressor_side).ok()),
         "fee_micro_usdc": fee_micro_usdc,
@@ -2922,6 +2961,49 @@ fn book_snapshot_json(snapshot: &BookSnapshot) -> Value {
         "asks": snapshot.asks.iter().map(book_level_json).collect::<Vec<_>>(),
     })
 }
+/// Kalshi-style view of a binary book: YES bids and NO bids, each best first,
+/// with the asks they imply. There is one book underneath: a YES ask at p is a
+/// NO bid at 100 − p, so `no` is the YES asks seen from the NO side. The plain
+/// `bids` / `asks` (YES terms) stay for existing clients.
+fn add_outcome_books(body: &mut Value, snapshot: &BookSnapshot) {
+    let payout = sarvex_me_client::BINARY_PAYOUT_TICKS;
+    let no_bids: Vec<Value> = snapshot
+        .asks
+        .iter()
+        .map(|level| {
+            json!({
+                "price_ticks": payout - level.price_ticks,
+                "total_qty": level.total_qty,
+                "order_count": level.order_count,
+            })
+        })
+        .collect();
+    let yes_bid = snapshot.bids.first().map(|level| level.price_ticks);
+    let no_bid = snapshot.asks.first().map(|level| payout - level.price_ticks);
+    body["yes"] = Value::Array(snapshot.bids.iter().map(book_level_json).collect());
+    body["no"] = Value::Array(no_bids);
+    body["best"] = json!({
+        "yes_bid": yes_bid,
+        "yes_ask": no_bid.map(|bid| payout - bid),
+        "no_bid": no_bid,
+        "no_ask": yes_bid.map(|bid| payout - bid),
+    });
+}
+
+/// YES and NO prices of a fill. Fills carry the YES-book price; binaries are
+/// recognised by their YES/NO sides.
+fn outcome_prices_json(maker_side: i32, taker_side: i32, yes_price: i64) -> (Value, Value) {
+    let binary = matches!(maker_side, 1 | 2) || matches!(taker_side, 1 | 2);
+    if binary {
+        (
+            json!(yes_price),
+            json!(sarvex_me_client::BINARY_PAYOUT_TICKS - yes_price),
+        )
+    } else {
+        (Value::Null, Value::Null)
+    }
+}
+
 fn book_level_json(level: &sarvex_contracts::sarvex::v1::PriceLevel) -> Value {
     json!({
         "price_ticks": level.price_ticks,
@@ -3046,6 +3128,84 @@ mod tests {
 
     use super::*;
     use axum::http::HeaderValue;
+
+    fn level(price: i64, qty: i64) -> sarvex_contracts::sarvex::v1::PriceLevel {
+        sarvex_contracts::sarvex::v1::PriceLevel {
+            price_ticks: price,
+            total_qty: qty,
+            order_count: 1,
+        }
+    }
+
+    #[test]
+    fn binary_books_show_yes_bids_and_no_bids_like_kalshi() {
+        let snapshot = BookSnapshot {
+            ticker: "T".into(),
+            seq: 3,
+            ts: None,
+            bids: vec![level(42, 5), level(40, 2)],
+            asks: vec![level(44, 7), level(47, 1)],
+            book_seq: 3,
+        };
+        let mut body = book_snapshot_json(&snapshot);
+        add_outcome_books(&mut body, &snapshot);
+        assert_eq!(body["yes"][0]["price_ticks"], 42);
+        // YES asks 44 and 47 are NO bids 56 and 53, best first.
+        assert_eq!(body["no"][0]["price_ticks"], 56);
+        assert_eq!(body["no"][0]["total_qty"], 7);
+        assert_eq!(body["no"][1]["price_ticks"], 53);
+        assert_eq!(body["best"], json!({"yes_bid": 42, "yes_ask": 44, "no_bid": 56, "no_ask": 58}));
+        // The YES-terms view is unchanged.
+        assert_eq!(body["asks"][0]["price_ticks"], 44);
+    }
+
+    fn binary_contract() -> Contract {
+        Contract {
+            kind: ContractKind::Binary as i32,
+            tick_size: 1,
+            min_price_ticks: 1,
+            max_price_ticks: 99,
+            lower_bound_ticks: 1,
+            upper_bound_ticks: 99,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn market_orders_on_no_are_protected_on_the_side_they_take() {
+        let snapshot = BookSnapshot {
+            ticker: "T".into(),
+            seq: 1,
+            ts: None,
+            bids: vec![level(42, 5)],
+            asks: vec![level(44, 7)],
+            book_seq: 1,
+        };
+        let contract = binary_contract();
+        // Buying YES lifts the 44 ask: limit 44 + 5 = 49.
+        assert_eq!(market_protection_price(Side::Yes as i32, Action::Buy as i32, &contract, &snapshot), Ok(49));
+        // Buying NO hits the YES 42 bid (= NO ask 58): the YES-book limit is 37.
+        let buy_no = market_protection_price(Side::No as i32, Action::Buy as i32, &contract, &snapshot);
+        assert_eq!(buy_no, Ok(37));
+        // Selling NO lifts the YES 44 ask (= NO bid 56): the YES-book limit is 49.
+        let sell_no = market_protection_price(Side::No as i32, Action::Sell as i32, &contract, &snapshot);
+        assert_eq!(sell_no, Ok(49));
+        // The gateway then routes them as a YES sell at 37 and a YES buy at 49, with the price unchanged.
+        assert_eq!(
+            normalize_order_side(Side::No as i32, Action::Buy as i32, buy_no.unwrap(), true, 1, 99),
+            (Side::Yes as i32, Action::Sell as i32, 37)
+        );
+        assert_eq!(
+            normalize_order_side(Side::No as i32, Action::Sell as i32, sell_no.unwrap(), true, 1, 99),
+            (Side::Yes as i32, Action::Buy as i32, 49)
+        );
+    }
+
+    #[test]
+    fn fills_report_both_outcome_prices_for_binaries_only() {
+        assert_eq!(outcome_prices_json(1, 2, 60), (json!(60), json!(40)));
+        assert_eq!(outcome_prices_json(3, 4, 450), (Value::Null, Value::Null));
+    }
 
     #[test]
     fn demo_token_round_trips_user_identity() {

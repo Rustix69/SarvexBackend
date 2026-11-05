@@ -279,7 +279,13 @@ impl RiskService {
                 &event_ticker,
             ));
         }
-        let (unit_qty, unit_price) = portfolio::stored_unit_order(
+        // The price is in the order's own outcome terms (Kalshi): a NO price q books at payout - q.
+        let contract = contracts
+            .get(&request.ticker)
+            .ok_or_else(|| Status::not_found("contract not found"))?;
+        let (unit_qty, unit_price) = portfolio::entered_unit_order(
+            contract.kind == "BINARY",
+            contract.payout_ticks,
             request.side,
             request.action,
             request.price_ticks,

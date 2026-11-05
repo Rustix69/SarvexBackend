@@ -238,15 +238,14 @@ impl Risk for RiskService {
         let working = self
             .working_order_signed_qty(&request.user_id, &request.ticker)
             .await?;
-        let effective_position = current_position.saturating_add(working);
+        // Only what is held, and not already promised to the user's other
+        // working orders, can close. Closing pays out at posting, so this must
+        // not over-count; posting re-checks against the fills regardless.
         let signed_delta = signed_position_delta(request.side, request.action, request.count);
-        let closing_count = if signed_delta < 0 {
-            request.count.min(effective_position.max(0))
-        } else if signed_delta > 0 {
-            request.count.min((-effective_position).max(0))
-        } else {
-            0
-        };
+        let reserved = self
+            .reserved_closing(&request.user_id, &request.ticker, signed_delta.signum())
+            .await?;
+        let closing_count = closing_capacity(current_position, signed_delta, reserved).min(request.count);
         let opening_count = request.count.saturating_sub(closing_count);
         let required_hold = match required_hold(&request, &contract, opening_count) {
             Ok(value) => value,
@@ -539,7 +538,7 @@ impl RiskService {
                 .push((row.get("ticker"), row.get("net_qty")));
         }
         let orders = sqlx::query(
-            "SELECT o.ticker, c.event_ticker, o.side, o.action, o.price_ticks, GREATEST(o.count - o.filled_count - o.cancelled_count - o.expired_count, 0)::BIGINT AS remaining FROM orders.orders o JOIN refdata.contracts c ON c.ticker = o.ticker WHERE o.user_id = $1 AND o.status IN ('PENDING','OPEN','PARTIAL') AND ($2::TEXT IS NULL OR c.event_ticker = $2) AND c.event_ticker NOT IN (SELECT event_ticker FROM refdata.events WHERE margin_model = 'PORTFOLIO') ORDER BY o.created_at, o.order_id",
+            "SELECT o.ticker, c.event_ticker, (c.kind::TEXT = 'BINARY') AS is_binary, c.payout_ticks, o.side, o.action, o.price_ticks, GREATEST(o.count - o.filled_count - o.cancelled_count - o.expired_count, 0)::BIGINT AS remaining FROM orders.orders o JOIN refdata.contracts c ON c.ticker = o.ticker WHERE o.user_id = $1 AND o.status IN ('PENDING','OPEN','PARTIAL') AND ($2::TEXT IS NULL OR c.event_ticker = $2) AND c.event_ticker NOT IN (SELECT event_ticker FROM refdata.events WHERE margin_model = 'PORTFOLIO') ORDER BY o.created_at, o.order_id",
         )
         .bind(user_id)
         .bind(event_ticker)
@@ -551,9 +550,12 @@ impl RiskService {
             if remaining <= 0 {
                 continue;
             }
-            // Stored orders are margined as me-core executes them (see portfolio.rs, CM-05),
-            // in time priority so closing capacity is consumed in order (CM-09).
-            let (unit_qty, unit_price) = portfolio::stored_unit_order(
+            // Stored orders keep the price in their own outcome's terms; margin them as me-core
+            // books them (see portfolio.rs, CM-05), in time priority so closing capacity is
+            // consumed in order (CM-09).
+            let (unit_qty, unit_price) = portfolio::entered_unit_order(
+                row.get("is_binary"),
+                row.get("payout_ticks"),
                 row.get("side"),
                 row.get("action"),
                 row.get("price_ticks"),
@@ -637,17 +639,41 @@ impl RiskService {
             .bind(user_id).fetch_optional(&self.pool).await.map_err(internal)?.map(|row| LimitsRow { kyc_tier: row.get("kyc_tier"), max_order_size_micro_usdc: row.get("max_order_size_micro_usdc"), daily_loss_limit_micro_usdc: row.get("daily_loss_limit_micro_usdc") }).ok_or_else(|| Status::not_found("user limits not found"))
     }
 
+    /// The user's exact net position (YES/LONG positive), summed from
+    /// `orders.fills`. position-svc applies fills a moment later, so its table
+    /// can still show a position that was just closed.
     async fn current_position(&self, user_id: &str, ticker: &str) -> Result<i64, Status> {
-        Ok(
-            sqlx::query("SELECT net_qty FROM position.positions WHERE user_id=$1 AND ticker=$2")
-                .bind(user_id)
-                .bind(ticker)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(internal)?
-                .map(|row| row.get("net_qty"))
-                .unwrap_or(0),
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM( \
+               CASE WHEN maker_user_id = $1 THEN (CASE WHEN maker_side IN (2, 4) THEN -1 ELSE 1 END) * (CASE WHEN maker_action = 2 THEN -1 ELSE 1 END) * count ELSE 0 END \
+             + CASE WHEN taker_user_id = $1 THEN (CASE WHEN taker_side IN (2, 4) THEN -1 ELSE 1 END) * (CASE WHEN taker_action = 2 THEN -1 ELSE 1 END) * count ELSE 0 END \
+             ), 0)::BIGINT FROM orders.fills WHERE ticker = $2 AND (maker_user_id = $1 OR taker_user_id = $1)",
         )
+        .bind(user_id)
+        .bind(ticker)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Contracts the user's working orders in the same direction have already
+    /// reserved for closing and not yet filled (fills use the closing
+    /// reservation first).
+    async fn reserved_closing(&self, user_id: &str, ticker: &str, direction: i64) -> Result<i64, Status> {
+        if direction == 0 {
+            return Ok(0);
+        }
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(GREATEST(closing_qty_reserved - filled_count, 0)), 0)::BIGINT FROM orders.orders \
+             WHERE user_id = $1 AND ticker = $2 AND status IN ('PENDING', 'OPEN', 'PARTIAL') \
+             AND (CASE WHEN side IN (2, 4) THEN -1 ELSE 1 END) * (CASE WHEN action = 2 THEN -1 ELSE 1 END) = $3",
+        )
+        .bind(user_id)
+        .bind(ticker)
+        .bind(direction as i32)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(internal)
     }
 
     async fn working_order_signed_qty(&self, user_id: &str, ticker: &str) -> Result<i64, Status> {
@@ -686,7 +712,9 @@ fn required_hold(
     opening_count: i64,
 ) -> Result<i64, String> {
     let price = request.price_ticks;
-    let count = request.count;
+    // Only the opening part needs cash: selling (or buying back) what is
+    // already held is paid out of escrow at posting, Kalshi style.
+    let count = opening_count;
     if contract.kind == ContractKind::Binary as i32 {
         let risk_ticks = if request.action == Action::Buy as i32 {
             price
@@ -717,6 +745,20 @@ fn required_hold(
         .map_err(|error| error.to_string());
     }
     Err("unknown contract kind".to_owned())
+}
+
+/// How many contracts a new order moving the position by `signed_delta` can
+/// close: what is held on the other side, less what other working orders
+/// already reserved for closing.
+fn closing_capacity(position: i64, signed_delta: i64, reserved: i64) -> i64 {
+    let held = if signed_delta < 0 {
+        position.max(0)
+    } else if signed_delta > 0 {
+        position.saturating_neg().max(0)
+    } else {
+        0
+    };
+    held.saturating_sub(reserved).max(0)
 }
 
 fn signed_position_delta(side: i32, action: i32, count: i64) -> i64 {
@@ -751,6 +793,20 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unreserved_holdings_can_close() {
+        // Long 10, selling: 10 can close.
+        assert_eq!(closing_capacity(10, -5, 0), 10);
+        // Another working sell already reserved 10: nothing left to close.
+        assert_eq!(closing_capacity(10, -5, 10), 0);
+        assert_eq!(closing_capacity(10, -5, 4), 6);
+        // Buying while long, or selling while flat, closes nothing.
+        assert_eq!(closing_capacity(10, 5, 0), 0);
+        assert_eq!(closing_capacity(0, -5, 0), 0);
+        // Holding NO (short YES) and buying YES / selling NO closes it.
+        assert_eq!(closing_capacity(-13, 13, 0), 13);
+    }
 
     #[test]
     fn binary_buy_and_sell_hold_formulas_are_bounded() {

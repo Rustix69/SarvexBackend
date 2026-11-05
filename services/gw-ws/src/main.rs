@@ -88,6 +88,33 @@ struct WireFill {
     price_ticks: i64,
     count: i64,
     aggressor_side: i32,
+    #[serde(default)]
+    maker_side: i32,
+    #[serde(default)]
+    taker_side: i32,
+}
+
+const BINARY_PAYOUT_TICKS: i64 = 100;
+
+/// Whether a market is a binary (YES/NO) contract, for the outcome views.
+async fn is_binary(pool: &sqlx::PgPool, ticker: &str) -> bool {
+    sqlx::query("SELECT kind::text = 'BINARY' AS binary FROM refdata.contracts WHERE ticker = $1")
+        .bind(ticker)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|row| row.get::<bool, _>("binary"))
+        .unwrap_or(false)
+}
+
+/// Adds the YES and NO prices of a trade (the book trades YES prices).
+fn with_outcome_prices(mut value: Value, binary: bool, yes_price: i64) -> Value {
+    if binary {
+        value["yes_price_ticks"] = json!(yes_price);
+        value["no_price_ticks"] = json!(BINARY_PAYOUT_TICKS - yes_price);
+    }
+    value
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -261,12 +288,14 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
                                     let nats_client = nats.clone();
                                     let ticker_owned = ticker.to_owned();
                                     if is_market {
+                                        let binary = is_binary(&state.pool, &ticker_owned).await;
                                         subscriptions.insert(key, tokio::spawn(run_market_subscription(
-                                            nats_client, state.me_addr.clone(), ticker_owned, tx,
+                                            nats_client, state.me_addr.clone(), ticker_owned, binary, tx,
                                         )));
                                         Some(text_message(json!({"type":"subscribed","channel":channel_name,"ticker":ticker})))
                                     } else {
                                         let private_user = user_id.clone();
+                                        let binary = is_binary(&state.pool, &ticker_owned).await;
                                         let subject = format!("exec.fills.{ticker_owned}");
                                         match nats_client.subscribe(subject).await {
                                             Ok(mut subscription) => {
@@ -276,7 +305,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
                                                         let output = if let Some(private_user) = private_user.as_deref() {
                                                             private_event(event, private_user)
                                                         } else {
-                                                            Some(public_event(event))
+                                                            Some(public_trade(event, binary))
                                                         };
                                                         if let Some(output) = output {
                                                             if tx.send(output).await.is_err() { break; }
@@ -349,7 +378,11 @@ fn private_event(event: WireEnvelope, user_id: &str) -> Option<Value> {
     if !is_maker && !is_taker {
         return None;
     }
-    Some(json!({
+    let side = if is_maker { event.payload.maker_side } else { event.payload.taker_side };
+    let binary = matches!(event.payload.maker_side, 1 | 2) || matches!(event.payload.taker_side, 1 | 2);
+    let yes_price = event.payload.price_ticks;
+    let outcome_price = if side == 2 { BINARY_PAYOUT_TICKS - yes_price } else { yes_price };
+    let value = json!({
         "type": "private_fill",
         "event_id": event.event_id,
         "ticker": event.payload.ticker,
@@ -360,7 +393,10 @@ fn private_event(event: WireEnvelope, user_id: &str) -> Option<Value> {
         "price_ticks": event.payload.price_ticks,
         "count": event.payload.count,
         "aggressor_side": event.payload.aggressor_side,
-    }))
+        "side": side,
+        "outcome_price_ticks": outcome_price,
+    });
+    Some(with_outcome_prices(value, binary, yes_price))
 }
 
 async fn authenticated_user(
@@ -409,6 +445,7 @@ async fn run_market_subscription(
     nats: async_nats::Client,
     me_addr: String,
     ticker: String,
+    binary: bool,
     tx: mpsc::Sender<Value>,
 ) {
     let book_subject = format!("md.book.{ticker}");
@@ -443,26 +480,19 @@ async fn run_market_subscription(
         }
     };
     let Ok(snapshot) = snapshot else { return };
-    if tx.send(json!({
-        "type": "market_book_snapshot",
-        "ticker": snapshot.ticker,
-        "seq": snapshot.seq,
-        "book_seq": snapshot.book_seq,
-        "bids": snapshot.bids.iter().map(|level| json!({"price_ticks":level.price_ticks,"total_qty":level.total_qty,"order_count":level.order_count})).collect::<Vec<_>>(),
-        "asks": snapshot.asks.iter().map(|level| json!({"price_ticks":level.price_ticks,"total_qty":level.total_qty,"order_count":level.order_count})).collect::<Vec<_>>(),
-    })).await.is_err() { return; }
+    if tx.send(snapshot_event(&snapshot, binary)).await.is_err() { return; }
     buffered.sort_by_key(market_event_sequence);
     for event in buffered {
         match event {
             MarketEvent::Book(event) => {
                 if event.contract_seq.unwrap_or(0) > snapshot.seq
-                    && tx.send(book_delta_event(event)).await.is_err()
+                    && tx.send(book_delta_event(event, binary)).await.is_err()
                 {
                     return;
                 }
             }
             MarketEvent::Trade(event) => {
-                if tx.send(public_event(event)).await.is_err() {
+                if tx.send(public_trade(event, binary)).await.is_err() {
                     return;
                 }
             }
@@ -475,7 +505,7 @@ async fn run_market_subscription(
                 let Ok(event) = serde_json::from_slice::<WireBookEnvelope>(&message.payload) else {
                     continue;
                 };
-                if tx.send(book_delta_event(event)).await.is_err() {
+                if tx.send(book_delta_event(event, binary)).await.is_err() {
                     return;
                 }
             }
@@ -484,7 +514,7 @@ async fn run_market_subscription(
                 let Ok(event) = serde_json::from_slice::<WireEnvelope>(&message.payload) else {
                     continue;
                 };
-                if tx.send(public_event(event)).await.is_err() {
+                if tx.send(public_trade(event, binary)).await.is_err() {
                     return;
                 }
             }
@@ -499,7 +529,52 @@ fn market_event_sequence(event: &MarketEvent) -> (u64, u8) {
     }
 }
 
-fn book_delta_event(event: WireBookEnvelope) -> Value {
+fn public_trade(event: WireEnvelope, binary: bool) -> Value {
+    let yes_price = event.payload.price_ticks;
+    with_outcome_prices(public_event(event), binary, yes_price)
+}
+
+/// Book snapshot. For a binary it also carries the Kalshi-style view: YES bids
+/// and NO bids (the YES asks seen from the NO side), each best first.
+fn snapshot_event(snapshot: &sarvex_contracts::sarvex::v1::BookSnapshot, binary: bool) -> Value {
+    let level = |price: i64, l: &sarvex_contracts::sarvex::v1::PriceLevel| json!({"price_ticks":price,"total_qty":l.total_qty,"order_count":l.order_count});
+    let mut value = json!({
+        "type": "market_book_snapshot",
+        "ticker": snapshot.ticker,
+        "seq": snapshot.seq,
+        "book_seq": snapshot.book_seq,
+        "bids": snapshot.bids.iter().map(|l| level(l.price_ticks, l)).collect::<Vec<_>>(),
+        "asks": snapshot.asks.iter().map(|l| level(l.price_ticks, l)).collect::<Vec<_>>(),
+    });
+    if binary {
+        value["yes"] = json!(snapshot.bids.iter().map(|l| level(l.price_ticks, l)).collect::<Vec<_>>());
+        value["no"] = json!(snapshot.asks.iter().map(|l| level(BINARY_PAYOUT_TICKS - l.price_ticks, l)).collect::<Vec<_>>());
+    }
+    value
+}
+
+/// A book change. For a binary it also says which outcome's bids changed and
+/// at what price in that outcome's terms: a YES bid level is a YES bid; a YES
+/// ask level at p is a NO bid at 100 − p.
+fn book_delta_event(event: WireBookEnvelope, binary: bool) -> Value {
+    let bid = match event.payload.book_side {
+        Some(side) => side == BookSide::Bid as i32,
+        None => matches!(event.payload.side, 1 | 3),
+    };
+    let (outcome, outcome_price) = if !binary {
+        (Value::Null, Value::Null)
+    } else if bid {
+        (json!("YES"), json!(event.payload.price_ticks))
+    } else {
+        (json!("NO"), json!(BINARY_PAYOUT_TICKS - event.payload.price_ticks))
+    };
+    let mut value = book_delta_core(event);
+    value["outcome"] = outcome;
+    value["outcome_price_ticks"] = outcome_price;
+    value
+}
+
+fn book_delta_core(event: WireBookEnvelope) -> Value {
     json!({
         "type": "market_book_delta",
         "event_id": event.event_id,
@@ -596,6 +671,8 @@ mod tests {
                 price_ticks: 42,
                 count: 5,
                 aggressor_side: 1,
+                maker_side: 1,
+                taker_side: 1,
             },
         }
     }
@@ -628,6 +705,64 @@ mod tests {
             },
         };
         assert!(market_event_sequence(&trade) < market_event_sequence(&MarketEvent::Book(book)));
+    }
+
+    fn delta(book_side: i32, price: i64) -> WireBookEnvelope {
+        WireBookEnvelope {
+            event_id: "b".to_owned(),
+            global_seq: 9,
+            contract_seq: Some(4),
+            payload: WireBookDelta {
+                ticker: "T".to_owned(),
+                side: if book_side == 1 { 1 } else { 2 },
+                book_side: Some(book_side),
+                book_seq: Some(4),
+                price_ticks: price,
+                qty_delta: 3,
+                new_total_qty: 3,
+                new_order_count: Some(1),
+            },
+        }
+    }
+
+    #[test]
+    fn binary_book_changes_say_which_outcome_bid_moved() {
+        let yes = book_delta_event(delta(1, 42), true);
+        assert_eq!((yes["outcome"].clone(), yes["outcome_price_ticks"].clone()), (json!("YES"), json!(42)));
+        // A YES ask at 44 is a NO bid at 56.
+        let no = book_delta_event(delta(2, 44), true);
+        assert_eq!((no["outcome"].clone(), no["outcome_price_ticks"].clone()), (json!("NO"), json!(56)));
+        assert_eq!(no["price_ticks"], 44, "YES-terms fields are unchanged");
+        assert!(book_delta_event(delta(2, 44), false)["outcome"].is_null());
+    }
+
+    #[test]
+    fn binary_snapshots_carry_yes_and_no_bids() {
+        let level = |p, q| sarvex_contracts::sarvex::v1::PriceLevel { price_ticks: p, total_qty: q, order_count: 1 };
+        let snapshot = sarvex_contracts::sarvex::v1::BookSnapshot {
+            ticker: "T".to_owned(),
+            seq: 2,
+            ts: None,
+            bids: vec![level(42, 5)],
+            asks: vec![level(44, 7), level(47, 1)],
+            book_seq: 2,
+        };
+        let value = snapshot_event(&snapshot, true);
+        assert_eq!(value["yes"][0]["price_ticks"], 42);
+        assert_eq!(value["no"][0]["price_ticks"], 56);
+        assert_eq!(value["no"][1]["price_ticks"], 53);
+        assert!(snapshot_event(&snapshot, false).get("no").is_none());
+    }
+
+    #[test]
+    fn a_no_buyer_sees_their_own_price() {
+        let mut event = fill();
+        event.payload.taker_side = 2;
+        event.payload.maker_side = 1;
+        let value = private_event(event, "taker").unwrap();
+        assert_eq!(value["outcome_price_ticks"], 58);
+        assert_eq!(value["yes_price_ticks"], 42);
+        assert_eq!(value["no_price_ticks"], 58);
     }
 
     #[test]

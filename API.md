@@ -398,16 +398,42 @@ Response `200`:
 }
 ```
 
-For binary contracts, `price_ticks` normally represents cents, so `49` is
-`$0.49` and the complementary NO price is `$0.51`. For futures/scalar
-contracts, use the contract's `divider`, `tick_value_micro`, and multiplier
-metadata instead of assuming cents.
+`bids` and `asks` are the single book in YES prices. For binary contracts,
+`price_ticks` is cents, so `49` is `$0.49`.
+
+Binary contracts also return the book Kalshi-style, read from each outcome:
+`yes` is the YES bids and `no` is the NO bids, each best first, plus the best
+prices they imply. There is one book underneath: a NO bid at `q` is a YES ask
+at `100 − q`, so a YES bid at `p` and a NO bid at `q` trade whenever
+`p + q ≥ 100`.
+
+```json
+{
+  "bids": [{ "price_ticks": 49, "total_qty": 120, "order_count": 8 }],
+  "asks": [{ "price_ticks": 51, "total_qty": 96, "order_count": 6 }],
+  "yes":  [{ "price_ticks": 49, "total_qty": 120, "order_count": 8 }],
+  "no":   [{ "price_ticks": 49, "total_qty": 96, "order_count": 6 }],
+  "best": { "yes_bid": 49, "yes_ask": 51, "no_bid": 49, "no_ask": 51 }
+}
+```
+
+For futures/scalar contracts, use the contract's `divider`,
+`tick_value_micro`, and multiplier metadata instead of assuming cents; they
+have no `yes` / `no` views.
 
 ### List fills for a market
 
 ```http
 GET /v1/markets/{ticker}/fills?from_global_seq=0&to_global_seq=0&limit=100&cursor=<cursor>
 ```
+
+A fill's `price_ticks` is the YES-book price it executed at. Binary fills also
+carry `yes_price_ticks` and `no_price_ticks` (which add up to 100), and
+`/v1/account/fills` adds `outcome_price_ticks`: the price on the side the order
+was stored on. The gateway stores a NO order as the opposite YES order at the
+complement price (a NO buy at 40 is stored as a YES sell at 60), so for a NO
+trader `side`, `action` and `outcome_price_ticks` describe that YES order and
+`no_price_ticks` (40) is the price they paid.
 
 Response `200`:
 
@@ -502,7 +528,7 @@ The accepted request fields are:
 | `side` | string | yes | Binary: `YES`/`NO`; futures: `LONG`/`SHORT` |
 | `action` | string | yes | `BUY` or `SELL` |
 | `order_type` | string | no | `LIMIT` or `MARKET`; `type` is accepted as an alias |
-| `price_ticks` | integer | limit | Positive, tick-aligned limit price |
+| `price_ticks` | integer | limit | Positive, tick-aligned limit price, in the `side`'s own terms: `NO` at `40` pays 40¢ per NO contract (it rests on the book as a YES ask at 60¢) |
 | `count` | integer | yes | Positive contract quantity |
 | `tif` | string | no | `GTC`, `IOC`, or `FOK`; default is `GTC` |
 | `post_only` | boolean | no | Reject/cancel if the order would immediately take liquidity |

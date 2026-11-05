@@ -159,6 +159,32 @@ pub fn is_buy(side: i32, action: i32) -> bool {
     side_is_positive == action_is_buy
 }
 
+/// A binary contract pays 100 ticks (1 USDC); YES price + NO price = 100.
+pub const BINARY_PAYOUT_TICKS: i64 = 100;
+
+/// Kalshi convention: a binary order's price is in its own outcome's terms, so
+/// "buy NO at 40" means paying 40 ticks for NO. me-core keeps a single YES
+/// book, where that order rests as a YES ask at 100 − 40 = 60. A YES bid at p
+/// and a NO bid at q therefore cross whenever p + q ≥ 100.
+///
+/// Converts an order price (outcome terms) to the YES-book price me-core
+/// matches on. Futures (LONG/SHORT) and YES prices pass through unchanged, as
+/// does 0 (no price).
+pub fn book_price(kind: i32, side: i32, price_ticks: i64) -> i64 {
+    if kind == ContractKind::Binary as i32 && side == Side::No as i32 && price_ticks > 0 {
+        BINARY_PAYOUT_TICKS - price_ticks
+    } else {
+        price_ticks
+    }
+}
+
+/// The price of a fill in one leg's own outcome terms, from the YES-book price
+/// me-core reports: a NO leg paid 100 − YES price. (The mapping is its own
+/// inverse, so this is `book_price` read the other way.)
+pub fn leg_price(kind: i32, side: i32, book_price_ticks: i64) -> i64 {
+    book_price(kind, side, book_price_ticks)
+}
+
 pub fn contract_kind(value: i32) -> Option<ContractKind> {
     ContractKind::try_from(value).ok()
 }
@@ -183,6 +209,22 @@ mod tests {
         assert!(!is_buy(Side::Yes as i32, 2));
         assert!(!is_buy(Side::No as i32, 1));
         assert!(is_buy(Side::No as i32, 2));
+    }
+
+    #[test]
+    fn no_prices_are_quoted_in_no_terms_and_rest_on_the_yes_book() {
+        let binary = ContractKind::Binary as i32;
+        let scalar = ContractKind::Scalar as i32;
+        // Buy NO at 40 rests as a YES ask at 60 (is_buy is false for NO buys).
+        assert_eq!(book_price(binary, Side::No as i32, 40), 60);
+        assert!(!is_buy(Side::No as i32, 1));
+        assert_eq!(book_price(binary, Side::Yes as i32, 40), 40);
+        // A YES-book execution at 60 cost the NO leg 40.
+        assert_eq!(leg_price(binary, Side::No as i32, 60), 40);
+        assert_eq!(leg_price(binary, Side::Yes as i32, 60), 60);
+        // Futures and "no price" are untouched.
+        assert_eq!(book_price(scalar, Side::Short as i32, 450), 450);
+        assert_eq!(book_price(binary, Side::No as i32, 0), 0);
     }
 
     #[test]

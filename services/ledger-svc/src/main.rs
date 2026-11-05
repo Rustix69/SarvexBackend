@@ -608,7 +608,7 @@ async fn apply_entries(
             state.balance.checked_add(entry.amount)
         }
         .ok_or_else(|| Status::failed_precondition("ledger balance overflow"))?;
-        if is_user_non_negative(&entry.account_code) && balance < 0 {
+        if must_stay_non_negative(&entry.account_code) && balance < 0 {
             return Err(Status::failed_precondition("insufficient funds"));
         }
         state.next_seq += 1;
@@ -754,6 +754,12 @@ fn lazy_account(code: &str) -> Option<(&'static str, Option<String>)> {
     }
     is_clearing_account(code).then_some(("LIABILITY", None))
 }
+
+/// Accounts that may never go below zero: user cash, holds and margin, and each market's escrow,
+/// which pays closing proceeds and settlement and must never pay out more than it holds.
+fn must_stay_non_negative(code: &str) -> bool {
+    is_user_non_negative(code) || code.starts_with("LIAB:HOUSE:UNSETTLED_TRADES:")
+}
 fn require_text(value: &str, field: &str) -> Result<(), Status> {
     if value.trim().is_empty() {
         Err(Status::invalid_argument(format!("{field} is required")))
@@ -874,5 +880,8 @@ mod tests {
         assert!(is_user_cash_or_holds("LIAB:USER:u1:CASH"));
         assert!(is_user_cash_or_holds("LIAB:USER:u1:HOLDS"));
         assert!(!is_user_cash_or_holds("ASSET:HOUSE:WALLET"));
+        assert!(must_stay_non_negative("LIAB:HOUSE:UNSETTLED_TRADES:SX-RAINPHL-26OCT15"));
+        assert!(must_stay_non_negative("LIAB:USER:u1:CASH"));
+        assert!(!must_stay_non_negative("REVENUE:SETTLEMENT_ROUNDING"));
     }
 }

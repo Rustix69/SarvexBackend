@@ -1,5 +1,7 @@
 #![allow(clippy::result_large_err)]
 
+mod posting;
+
 use anyhow::{Context, Result};
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use chrono::{DateTime, Utc};
@@ -10,14 +12,14 @@ use sarvex_contracts::sarvex::v1::{
     ref_data_client::RefDataClient,
     risk_client::RiskClient,
     AddBookRequest, AmendOrderRequest, AmendOrderResponse, ApplyFillRequest, CancelOrderRequest,
-    CancelOrderResponse, ReleaseOrderRequest, ReserveOrderRequest,
-    Contract, ContractKind, Fill, FillRecord, GetOrderRequest, LedgerEntry, ListFillsRequest,
+    CancelOrderResponse, Contract, ContractKind, Fill, FillRecord, GetOrderRequest,
+    ListFillsRequest, ReleaseOrderRequest, ReserveOrderRequest,
     ListFillsResponse, ListOrdersRequest, ListOrdersResponse, Order, OrderStatus,
-    PostTransactionRequest, SubmitOrderRequest, SubmitOrderResponse,
+    SubmitOrderRequest, SubmitOrderResponse,
 };
 use sarvex_db::connect;
 use sarvex_events::{execution_fills_subject, EventPublisher};
-use sarvex_me_client::{flags_for, MeCoreClient};
+use sarvex_me_client::{book_price, flags_for, leg_price, MeCoreClient};
 use sqlx::{postgres::PgPool, QueryBuilder, Row};
 use std::{env, net::SocketAddr, time::Duration};
 use tonic::{
@@ -60,6 +62,16 @@ async fn main() -> Result<()> {
     let refdata = RefDataClient::new(grpc_channel("REFDATA_ADDR", "http://127.0.0.1:50051")?);
     let risk = RiskClient::new(grpc_channel("RISK_ADDR", "http://127.0.0.1:50053")?);
     let ledger = LedgerClient::new(grpc_channel("LEDGER_ADDR", "http://127.0.0.1:50052")?);
+    // One-off repair: `order-router backfill-close-proceeds [--apply]`.
+    let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("backfill-close-proceeds") {
+        let apply = args.iter().any(|arg| arg == "--apply");
+        let report = posting::backfill_close_proceeds(&pool, &ledger, apply)
+            .await
+            .map_err(|status| anyhow::anyhow!(status.to_string()))?;
+        posting::print_report(&report, apply);
+        return Ok(());
+    }
     let me_addr = env::var("ME_CORE_ADDR").unwrap_or_else(|_| "http://127.0.0.1:50054".to_owned());
     let timeout_ms = env::var("ME_CORE_TIMEOUT_MS")
         .ok()
@@ -430,7 +442,9 @@ impl OrderRouter for OrderRouterService {
                 ticker: request.ticker.clone(),
                 side: request.side,
                 action: request.action,
-                price_ticks: request.price_ticks,
+                // Order prices are in their outcome's terms (Kalshi); me-core
+                // matches on the single YES book.
+                price_ticks: book_price(contract.kind, request.side, request.price_ticks),
                 count: request.count,
                 flags: flags_for(request.tif, request.post_only, request.reduce_only),
                 stp: request.stp,
@@ -491,7 +505,13 @@ impl OrderRouter for OrderRouterService {
             ));
         }
         let fills = match self
-            .persist_fills(&request, &order_id, &hold_id, &me_response.fills)
+            .persist_fills(
+                &request,
+                contract.kind,
+                &order_id,
+                &hold_id,
+                &me_response.fills,
+            )
             .await
         {
             Ok(fills) => fills,
@@ -660,7 +680,7 @@ impl OrderRouter for OrderRouterService {
             .me
             .amend_order(sarvex_contracts::sarvex::v1::MeAmendOrderRequest {
                 order_id: request.order_id.clone(),
-                new_price_ticks: request.new_price_ticks,
+                new_price_ticks: book_price(contract.kind, existing.side, request.new_price_ticks),
                 new_count: request.new_count,
             })
             .await
@@ -954,6 +974,7 @@ impl OrderRouterService {
     async fn persist_fills(
         &self,
         request: &SubmitOrderRequest,
+        kind: i32,
         order_id: &str,
         hold_id: &str,
         fills: &[sarvex_contracts::sarvex::v1::MeFill],
@@ -982,6 +1003,8 @@ impl OrderRouterService {
                     "maker_hold_id": fill.maker_hold_id,
                     "taker_hold_id": fill.taker_hold_id,
                     "price_ticks": fill.price_ticks,
+                    "yes_price_ticks": if kind == ContractKind::Binary as i32 { Some(fill.price_ticks) } else { None },
+                    "no_price_ticks": if kind == ContractKind::Binary as i32 { Some(sarvex_me_client::BINARY_PAYOUT_TICKS - fill.price_ticks) } else { None },
                     "count": fill.count,
                     "aggressor_side": fill.aggressor_side,
                     "maker_side": fill.maker_side,
@@ -1002,19 +1025,22 @@ impl OrderRouterService {
                 .execute(&mut *tx)
                 .await
                 .map_err(internal)?;
-            update_order_fill(&mut tx, &fill.maker_order_id, fill.count, fill.price_ticks).await?;
+            // fill.price_ticks is the YES-book price; each order is
+            // tracked in its own outcome's terms.
+            let maker_price = leg_price(kind, fill.maker_side, fill.price_ticks);
+            let taker_price = leg_price(kind, fill.taker_side, fill.price_ticks);
+            update_order_fill(&mut tx, &fill.maker_order_id, fill.count, maker_price).await?;
             if fill.taker_order_id != fill.maker_order_id {
-                update_order_fill(&mut tx, &fill.taker_order_id, fill.count, fill.price_ticks)
-                    .await?;
+                update_order_fill(&mut tx, &fill.taker_order_id, fill.count, taker_price).await?;
             }
             if fill.taker_order_id == order_id {
                 filled_qty += fill.count;
-                notional += fill.count.saturating_mul(fill.price_ticks);
+                notional += fill.count.saturating_mul(taker_price);
                 response_fills.push(Fill {
                     fill_id: fill.fill_id.clone(),
                     order_id: order_id.to_owned(),
                     ticker: fill.ticker.clone(),
-                    price_ticks: fill.price_ticks,
+                    price_ticks: taker_price,
                     count: fill.count,
                     aggressor_side: fill.aggressor_side,
                     fee_micro_usdc: fill.taker_fee_micro_usdc,
@@ -1259,7 +1285,9 @@ async fn run_fill_posting_worker(
 }
 
 fn is_terminal_fill_posting_error(error: &Status) -> bool {
-    error.message().contains("hold is not active")
+    // An escrow or cash account that would go negative needs an operator,
+    // not a retry.
+    error.message().contains("hold is not active") || error.message().contains("insufficient funds")
 }
 
 async fn post_fill(
@@ -1310,64 +1338,12 @@ async fn post_fill(
     .map_err(|_| Status::deadline_exceeded("refdata contract lookup timed out"))?
     .map_err(internal)?
     .into_inner();
-    let destination = format!("LIAB:HOUSE:UNSETTLED_TRADES:{ticker}");
-    let maker_hold_id: Option<String> = row.get("maker_hold_id");
-    let taker_hold_id: Option<String> = row.get("taker_hold_id");
-    let price_ticks: i64 = row.get("price_ticks");
-    let count: i64 = row.get("count");
-    let global_seq: i64 = row.get("global_seq");
-    let maker_opening = opening_fill_count(
-        pool,
-        &row.get::<String, _>("maker_order_id"),
-        row.get("maker_opening_qty"),
-        row.get("maker_closing_qty"),
-        global_seq,
-        count,
-    )
-    .await?;
-    let taker_opening = opening_fill_count(
-        pool,
-        &row.get::<String, _>("taker_order_id"),
-        row.get("taker_opening_qty"),
-        row.get("taker_closing_qty"),
-        global_seq,
-        count,
-    )
-    .await?;
-    post_fill_party(
-        ledger,
-        &contract,
-        &fill_id,
-        "maker",
-        maker_hold_id,
-        row.get("maker_user_id"),
-        row.get("maker_side"),
-        row.get("maker_action"),
-        price_ticks,
-        count,
-        maker_opening,
-        &destination,
-    )
-    .await?;
-    post_fill_party(
-        ledger,
-        &contract,
-        &fill_id,
-        "taker",
-        taker_hold_id,
-        row.get("taker_user_id"),
-        row.get("taker_side"),
-        row.get("taker_action"),
-        price_ticks,
-        count,
-        taker_opening,
-        &destination,
-    )
-    .await?;
-    let _ = pool;
-    Ok(())
+    posting::post_fill(pool, ledger, &contract, row).await
 }
 
+/// How much of a fill opened, by the order-time reservation. Live posting
+/// splits from the fills themselves (`posting`); this older estimate is kept
+/// for the backfill report, which compares the two.
 async fn opening_fill_count(
     pool: &PgPool,
     order_id: &str,
@@ -1393,106 +1369,6 @@ async fn opening_fill_count(
         .saturating_sub(opening_before)
         .min(opening_reserved.saturating_sub(opening_before))
         .clamp(0, fill_count))
-}
-
-#[allow(clippy::too_many_arguments)]
-/// Cash owed to a binary closer at the fill price: a closing long sells YES at `price`, a
-/// closing short buys YES back and keeps the complement. `payout_ticks` defaults to 100.
-fn binary_close_credit_micro(
-    payout_ticks: i64,
-    is_long: bool,
-    price_ticks: i64,
-    closing_count: i64,
-) -> Result<i64, Status> {
-    let payout = if payout_ticks > 0 { payout_ticks } else { 100 };
-    let per_unit_ticks = if is_long { price_ticks } else { payout - price_ticks };
-    if per_unit_ticks < 0 {
-        return Err(Status::failed_precondition(
-            "binary fill price exceeds the contract payout",
-        ));
-    }
-    per_unit_ticks
-        .checked_mul(closing_count)
-        .and_then(|value| value.checked_mul(10_000))
-        .ok_or_else(|| Status::failed_precondition("binary closing credit overflow"))
-}
-
-async fn post_fill_party(
-    ledger: &LedgerClient<Channel>,
-    contract: &Contract,
-    fill_id: &str,
-    party: &str,
-    hold_id: Option<String>,
-    user_id: String,
-    side: i32,
-    action: i32,
-    price_ticks: i64,
-    count: i64,
-    opening_count: i64,
-    destination: &str,
-) -> Result<(), Status> {
-    if opening_count > 0 {
-        let hold_id = hold_id
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| Status::failed_precondition("opening fill is missing its order hold"))?;
-        let amount = fill_hold_amount(contract, side, action, price_ticks, opening_count)?;
-        commit_fill_hold(ledger, fill_id, party, &hold_id, amount, destination).await?;
-    }
-    let closing_count = count.saturating_sub(opening_count);
-    let closing_credit = if closing_count > 0 {
-        let is_long = signed_position_delta(side, action, 1) < 0;
-        if contract.kind == ContractKind::Scalar as i32 {
-            Some((
-                sarvex_domain::scalar_lock_micro(
-                    is_long,
-                    price_ticks,
-                    closing_count,
-                    contract.lower_bound_ticks,
-                    contract.upper_bound_ticks,
-                    contract.tick_value_micro,
-                )
-                .map_err(|error| Status::failed_precondition(error.to_string()))?,
-                "scalar closing payout",
-            ))
-        } else if contract.kind == ContractKind::Binary as i32 {
-            Some((
-                binary_close_credit_micro(contract.payout_ticks, is_long, price_ticks, closing_count)?,
-                "binary closing payout",
-            ))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    if let Some((amount, memo)) = closing_credit {
-        if amount > 0 {
-            let mut client = ledger.clone();
-            client
-                .post_transaction(PostTransactionRequest {
-                    idempotency_key: format!("fill:{fill_id}:{party}:close"),
-                    reason_code: "FILL_CLOSE".to_owned(),
-                    entries: vec![
-                        LedgerEntry {
-                            account_code: destination.to_owned(),
-                            direction: "DR".to_owned(),
-                            amount_micro_usdc: amount,
-                            memo: memo.to_owned(),
-                        },
-                        LedgerEntry {
-                            account_code: format!("LIAB:USER:{user_id}:CASH"),
-                            direction: "CR".to_owned(),
-                            amount_micro_usdc: amount,
-                            memo: memo.to_owned(),
-                        },
-                    ],
-                    metadata: None,
-                })
-                .await
-                .map_err(internal)?;
-        }
-    }
-    Ok(())
 }
 
 async fn commit_fill_hold(
@@ -1581,7 +1457,7 @@ fn signed_position_delta(side: i32, action: i32, count: i64) -> i64 {
 async fn release_order_remainder(
     pool: &PgPool,
     ledger: &LedgerClient<Channel>,
-    refdata: &RefDataClient<Channel>,
+    _refdata: &RefDataClient<Channel>,
     order_id: &str,
 ) -> Result<(), Status> {
     let order = sqlx::query("SELECT status, ticker, hold_id, hold_amount_micro_usdc, opening_qty_reserved, closing_qty_reserved FROM orders.orders WHERE order_id=$1")
@@ -1598,62 +1474,27 @@ async fn release_order_remainder(
     let Some(hold_id) = hold_id.filter(|value| !value.trim().is_empty()) else {
         return Ok(());
     };
-    let hold_amount: i64 = order.get("hold_amount_micro_usdc");
-    let opening_reserved: i64 = order.get("opening_qty_reserved");
-    let closing_reserved: i64 = order.get("closing_qty_reserved");
-    if hold_amount <= 0 {
+    // Release only once every fill of the order has been posted: posting
+    // decides from the fills how much of the hold each one used.
+    let unposted: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM orders.fills f JOIN orders.fill_posting_outbox o ON o.fill_id = f.fill_id \
+         WHERE (f.maker_order_id = $1 OR f.taker_order_id = $1) AND o.status <> 'POSTED')",
+    )
+    .bind(order_id)
+    .fetch_one(pool)
+    .await
+    .map_err(internal)?;
+    if unposted {
         return Ok(());
     }
-    let ticker: String = order.get("ticker");
-    let contract = refdata
-        .clone()
-        .get_contract(sarvex_contracts::sarvex::v1::GetContractRequest { ticker })
-        .await
-        .map_err(internal)?
-        .into_inner();
-    let fills = sqlx::query("SELECT ticker, global_seq, price_ticks, count, maker_hold_id, taker_hold_id, maker_side, maker_action, taker_side, taker_action FROM orders.fills WHERE maker_order_id=$1 OR taker_order_id=$1 ORDER BY global_seq ASC")
-        .bind(order_id)
-        .fetch_all(pool)
-        .await
-        .map_err(internal)?;
-    let mut committed = 0_i64;
-    for fill in fills {
-        let maker_hold: Option<String> = fill.get("maker_hold_id");
-        let taker_hold: Option<String> = fill.get("taker_hold_id");
-        let (hold, side, action) = if maker_hold.as_deref() == Some(&hold_id) {
-            (maker_hold, fill.get("maker_side"), fill.get("maker_action"))
-        } else if taker_hold.as_deref() == Some(&hold_id) {
-            (taker_hold, fill.get("taker_side"), fill.get("taker_action"))
-        } else {
-            continue;
-        };
-        if hold.is_some() {
-            let opening_count = opening_fill_count(
-                pool,
-                order_id,
-                opening_reserved,
-                closing_reserved,
-                fill.get("global_seq"),
-                fill.get("count"),
-            )
-            .await?;
-            committed = committed
-                .checked_add(if opening_count > 0 {
-                    fill_hold_amount(
-                        &contract,
-                        side,
-                        action,
-                        fill.get("price_ticks"),
-                        opening_count,
-                    )?
-                } else {
-                    0
-                })
-                .ok_or_else(|| Status::failed_precondition("hold remainder overflow"))?;
-        }
-    }
-    let release = hold_amount.saturating_sub(committed);
-    if release == 0 {
+    let release: i64 = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT amount_micro_usdc - committed_micro_usdc - released_micro_usdc FROM ledger.holds WHERE hold_id = $1 AND status = 'ACTIVE'), 0)::BIGINT",
+    )
+    .bind(&hold_id)
+    .fetch_one(pool)
+    .await
+    .map_err(internal)?;
+    if release <= 0 {
         return Ok(());
     }
     let mut client = ledger.clone();
@@ -1881,15 +1722,6 @@ mod e2e_it;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn binary_close_credit_pays_price_for_longs_and_complement_for_shorts() {
-        assert_eq!(binary_close_credit_micro(100, true, 30, 5).unwrap(), 1_500_000);
-        assert_eq!(binary_close_credit_micro(100, false, 30, 5).unwrap(), 3_500_000);
-        assert_eq!(binary_close_credit_micro(0, true, 99, 1).unwrap(), 990_000);
-        assert_eq!(binary_close_credit_micro(200, false, 50, 2).unwrap(), 3_000_000);
-        assert!(binary_close_credit_micro(100, false, 120, 1).is_err());
-    }
-
     use super::*;
 
     #[test]

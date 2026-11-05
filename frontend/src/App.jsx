@@ -36,6 +36,7 @@ import { BinaryCard } from './vendor/binary-cards/BinaryMarkets'
 import { BINARY_CSS } from './vendor/binary-cards/binary-core'
 import { CARD_CSS } from './vendor/futures-cards/cards-core'
 import TradingApiPage from './TradingApiPage'
+import { dualLadders, outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
 import './App.css'
 
 registerStyles('sarvexKlineTheme', {
@@ -2019,6 +2020,13 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
   const bestBid = Number(orderbook?.bids?.[0]?.price_ticks || orderbook?.bids?.[0]?.priceTicks || 0)
   const bestAsk = Number(orderbook?.asks?.[0]?.price_ticks || orderbook?.asks?.[0]?.priceTicks || 0)
   const last = Number(fills?.[fills.length - 1]?.price_ticks || fills?.[fills.length - 1]?.priceTicks || bestAsk || bestBid || 50)
+  const quotes = outcomeQuotes(orderbook)
+  // A click on a price (book or contract row) fills in the trade ticket.
+  const [preset, setPreset] = useState(null)
+  const pick = (next) => {
+    setPreset({ ...next, key: Date.now() })
+    document.querySelector('#trade-ticket')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }
 
   return (
     <main className="detail-page terminal-page">
@@ -2047,8 +2055,8 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
         <OracleDetails market={market} />
 
         <section className="contracts-table">
-          <ContractRow title="Yes" price={bestAsk || last} side="yes" onClick={() => document.querySelector('#trade-ticket')?.scrollIntoView({ behavior: 'smooth' })} />
-          <ContractRow title="No" price={100 - (bestBid || last)} side="no" onClick={() => document.querySelector('#trade-ticket')?.scrollIntoView({ behavior: 'smooth' })} />
+          <ContractRow outcome="YES" chance={bestAsk || last} quote={quotes.YES} onPick={pick} />
+          <ContractRow outcome="NO" chance={100 - (bestBid || last)} quote={quotes.NO} onPick={pick} />
         </section>
 
         <section className="lower-grid">
@@ -2057,7 +2065,7 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
       </section>
 
       <aside className="trade-side">
-        <OrderBook book={orderbook} market={market} />
+        <OrderBook book={orderbook} market={market} onPick={pick} />
         <div className="trade-ticket-column">
           <TradeTicket
             market={market}
@@ -2066,6 +2074,7 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
             authed={authed}
             busy={busy}
             onTrade={onTrade}
+            preset={preset}
           />
           <PositionSnapshot position={position} mark={last} market={market} authed={authed} />
         </div>
@@ -2216,13 +2225,28 @@ function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, 
   )
 }
 
-function ContractRow({ title, price, side, onClick }) {
+const centsOrDash = (price) => (price == null ? '—' : `${price}¢`)
+
+// One outcome's quote, Kalshi style: its own bid and ask (a NO bid is 100 − the
+// YES ask), with a button to buy at the ask and one to sell into the bid.
+function ContractRow({ outcome, chance, quote, onPick }) {
+  const title = outcome === 'NO' ? 'No' : 'Yes'
+  const side = outcome === 'NO' ? 'no' : 'yes'
+  const sizeAt = (qty) => (qty == null ? '' : ` × ${qty}`)
   return (
-    <button className="contract-row" type="button" onClick={onClick}>
-      <div><strong>{title}</strong><span>{side === 'yes' ? '$10,420 Vol.' : '$7,180 Vol.'}</span></div>
-      <b key={price}>{price}%</b>
-      <em className={side === 'yes' ? 'yes' : 'no'}>Buy {title} {Math.max(1, Math.min(99, price))}¢</em>
-    </button>
+    <div className="contract-row">
+      <div>
+        <strong>{title}</strong>
+        <span className="contract-quote">
+          Bid <i className="bid">{centsOrDash(quote.bid)}{sizeAt(quote.bidQty)}</i> · Ask <i className="ask">{centsOrDash(quote.ask)}{sizeAt(quote.askQty)}</i>
+        </span>
+      </div>
+      <b key={chance}>{chance}%</b>
+      <div className="contract-actions">
+        <button type="button" className={side} disabled={quote.ask == null} onClick={() => onPick(ticketPreset(outcome, 'ask', quote.ask, 'market'))}>Buy {title} {centsOrDash(quote.ask)}</button>
+        <button type="button" className={`${side} sell`} disabled={quote.bid == null} onClick={() => onPick(ticketPreset(outcome, 'bid', quote.bid, 'market'))}>Sell {title} {centsOrDash(quote.bid)}</button>
+      </div>
+    </div>
   )
 }
 
@@ -2377,12 +2401,21 @@ function MarginPreviewLine({ preview }) {
   )
 }
 
-function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade }) {
+function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade, preset }) {
   const [tab, setTab] = useState('buy')
   const [outcome, setOutcome] = useState('YES')
   const [orderType, setOrderType] = useState('market')
   const [limitInput, setLimitInput] = useState(String(bestAsk || bestBid || 50))
   const [amount, setAmount] = useState('10')
+  // A price clicked in the book or a contract row: adopt it once per click.
+  const [appliedPreset, setAppliedPreset] = useState(null)
+  if (preset && preset.key !== appliedPreset) {
+    setAppliedPreset(preset.key)
+    setOutcome(preset.outcome)
+    setTab(preset.tab)
+    setOrderType(preset.orderType)
+    if (preset.limitPrice != null) setLimitInput(String(preset.limitPrice))
+  }
   const action = outcome === 'YES'
     ? (tab === 'buy' ? 'BUY' : 'SELL')
     : (tab === 'buy' ? 'SELL' : 'BUY')
@@ -2390,7 +2423,6 @@ function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade }) {
   const referenceOutcomePrice = outcome === 'YES' ? referenceYes : 100 - referenceYes
   const limitOutcomePrice = clampBinaryPrice(Number(limitInput || referenceOutcomePrice))
   const displayedPrice = orderType === 'market' ? clampBinaryPrice(referenceOutcomePrice) : limitOutcomePrice
-  const priceTicks = orderType === 'market' ? 0 : clampBinaryPrice(outcome === 'YES' ? limitOutcomePrice : 100 - limitOutcomePrice)
   const spend = Math.max(0, Number(amount || 0))
   const requestedShares = spend > 0 ? Math.floor(spend / (displayedPrice / 100)) : 0
   const maxShares = Math.max(1, Math.floor(DEMO_MAX_ORDER_CENTS / displayedPrice))
@@ -2425,16 +2457,14 @@ function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade }) {
 
   const submit = () => {
     if (!shares) return
+    // Kalshi style: the outcome is the order's side and its price is in that outcome's terms. The gateway puts it on the one
+    // YES book at the complement price; the No tag in the client order id lets the order list show what the user placed.
     const id = `${outcome === 'NO' ? NO_INTENT_PREFIX : 'fe-'}${Date.now()}-${Math.random().toString(16).slice(2)}`
     onTrade({
       client_order_id: id,
       ticker: market.ticker,
-      side: 'YES',
-      action,
-      order_type: orderType === 'market' ? 'MARKET' : 'LIMIT',
-      price_ticks: priceTicks,
+      ...ticketOrder({ outcome, tab, orderType, limitPrice: limitOutcomePrice }),
       count: shares,
-      tif: orderType === 'market' ? 'IOC' : 'GTC',
     })
   }
 
@@ -2450,8 +2480,8 @@ function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade }) {
         <button className={orderType === 'limit' ? 'active' : ''} type="button" onClick={() => setOrderType('limit')}>Limit</button>
       </div>
       <div className="outcome-toggle">
-        <button className={outcome === 'YES' ? 'yes active' : 'yes'} type="button" onClick={() => switchOutcome('YES')}>Yes {clampBinaryPrice(referenceYes)}¢</button>
-        <button className={outcome === 'NO' ? 'no active' : 'no'} type="button" onClick={() => switchOutcome('NO')}>No {clampBinaryPrice(100 - referenceYes)}¢</button>
+        <button className={outcome === 'YES' ? 'yes active' : 'yes'} type="button" onClick={() => switchOutcome('YES')}>Yes {suggestedLimit('YES', tab)}¢</button>
+        <button className={outcome === 'NO' ? 'no active' : 'no'} type="button" onClick={() => switchOutcome('NO')}>No {suggestedLimit('NO', tab)}¢</button>
       </div>
       {orderType === 'limit' ? (
         <label className="amount-input ticket-price-input">
@@ -3018,35 +3048,83 @@ function formatPortfolioOrderStatus(order) {
   return total > 0 ? `Partial (${filled}/${total} filled)` : label
 }
 
-function OrderBook({ book, market }) {
-  const asks = [...(book?.asks || [])].reverse()
-  const bids = book?.bids || []
+const BOOK_VIEWS = [['BOTH', 'Both'], ['YES', 'Yes'], ['NO', 'No']]
+
+function OrderBook({ book, market, onPick }) {
   const scalar = isFutureMarket(market)
+  // One book underneath, kept in YES prices. Like Kalshi, a binary can be read
+  // as YES or as NO; "Both" shows the two ladders side by side.
+  const [view, setView] = useState('BOTH')
+  if (scalar) {
+    return (
+      <section className="book-card">
+        <h3><i className="pf-tag">OB</i>Order book</h3>
+        <BookLadder asks={[...(book?.asks || [])].reverse()} bids={book?.bids || []} spreadLabel={formatFutureTickDiff(market, spread(book))} market={market} />
+      </section>
+    )
+  }
+  const pickLevel = (outcome) => (onPick ? (type, price) => onPick(ticketPreset(outcome, type, price)) : undefined)
+  let body
+  if (view === 'BOTH') {
+    const ladders = dualLadders(book)
+    body = (
+      <div className="book-dual">
+        {['YES', 'NO'].map((outcome) => (
+          <div key={outcome} className="book-dual-col">
+            <div className={`book-dual-title ${outcome === 'NO' ? 'no' : 'yes'}`}>{outcome === 'NO' ? 'No' : 'Yes'}</div>
+            <BookLadder asks={ladders[outcome].asks} bids={ladders[outcome].bids} spreadLabel={`${spread(outcomeBook(book, outcome))}¢`} market={market} compact onPick={pickLevel(outcome)} />
+          </div>
+        ))}
+      </div>
+    )
+  } else {
+    const one = outcomeBook(book, view)
+    body = <BookLadder asks={[...one.asks].reverse()} bids={one.bids} spreadLabel={`${spread(one)}¢`} market={market} onPick={pickLevel(view)} />
+  }
   return (
     <section className="book-card">
-      <h3><i className="pf-tag">OB</i>Order book</h3>
-      <BookHeader />
-      {asks.map((level) => <BookRow key={bookRowKey(level, 'ask')} level={level} type="ask" market={market} />)}
-      <div className="spread-row">Spread {scalar ? formatFutureTickDiff(market, spread(book)) : `${spread(book)}¢`}</div>
-      {bids.map((level) => <BookRow key={bookRowKey(level, 'bid')} level={level} type="bid" market={market} />)}
+      <h3>
+        <i className="pf-tag">OB</i>Order book
+        <span className="book-outcome-toggle" role="group" aria-label="Show the book for">
+          {BOOK_VIEWS.map(([key, label]) => (
+            <button key={key} type="button" className={`${key.toLowerCase()}${view === key ? ' active' : ''}`} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>
+          ))}
+        </span>
+      </h3>
+      {body}
     </section>
   )
 }
 
-function BookHeader() {
-  return <div className="book-header"><span>Price</span><span>Qty</span><span>Orders</span></div>
+function BookLadder({ asks, bids, spreadLabel, market, compact = false, onPick }) {
+  return (
+    <>
+      <BookHeader compact={compact} />
+      {asks.map((level, index) => <BookRow key={level ? bookRowKey(level, 'ask') : `pad-ask-${index}`} level={level} type="ask" market={market} compact={compact} onPick={onPick} />)}
+      <div className="spread-row">Spread {spreadLabel}</div>
+      {bids.map((level, index) => <BookRow key={level ? bookRowKey(level, 'bid') : `pad-bid-${index}`} level={level} type="bid" market={market} compact={compact} onPick={onPick} />)}
+    </>
+  )
 }
 
-function BookRow({ level, type, market }) {
+function BookHeader({ compact = false }) {
+  return <div className="book-header"><span>Price</span><span>Qty</span>{compact ? null : <span>Orders</span>}</div>
+}
+
+function BookRow({ level, type, market, compact = false, onPick }) {
+  if (!level) return <div className="book-row pad" aria-hidden="true" />
   const price = level.price_ticks ?? level.priceTicks
   const qty = level.total_qty ?? level.totalQty
   const count = level.order_count ?? level.orderCount
   const width = Math.min(100, Math.max(8, Number(qty) / 3))
-  return (
-    <div className={`book-row ${type}`}>
-      <span>{isFutureMarket(market) ? formatFuturePrice(market, price) : `${price}¢`}</span><span>{qty}</span><span>{count}</span><i style={{ width: `${width}%` }} />
-    </div>
+  const cells = (
+    <>
+      <span>{isFutureMarket(market) ? formatFuturePrice(market, price) : `${price}¢`}</span><span>{qty}</span>{compact ? null : <span>{count}</span>}<i style={{ width: `${width}%` }} />
+    </>
   )
+  if (!onPick) return <div className={`book-row ${type}`}>{cells}</div>
+  const label = `${type === 'ask' ? 'Buy' : 'Sell'} at ${price}¢`
+  return <button type="button" className={`book-row ${type}`} title={label} aria-label={label} onClick={() => onPick(type, Number(price))}>{cells}</button>
 }
 
 function RecentTrades({ fills, market }) {
