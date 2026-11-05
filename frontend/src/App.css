@@ -2455,3 +2455,20 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
 @media (max-width: 1200px) {
   .contract-actions { width: 100%; }
 }
+
+/* Amount box: the $ sits inside the input, centred on it (not pinned to the label's top). */
+.amount-input.has-field::before { content: none; }
+.amount-input.has-field .amount-field { position: relative; display: block; }
+.amount-input.has-field .amount-field::before {
+  content: '$';
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #9ca3af;
+  font-size: 20px;
+  line-height: 1;
+  pointer-events: none;
+  text-transform: none;
+}
+.amount-input.has-field .amount-field input { padding-left: 32px; box-sizing: border-box; }

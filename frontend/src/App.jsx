@@ -2491,9 +2491,9 @@ function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade, preset }
       ) : (
         <div className="ticket-summary market-estimate"><span>Market estimate</span><strong>{displayedPrice}¢</strong></div>
       )}
-      <label className="amount-input">
+      <label className="amount-input has-field">
         <span>Amount</span>
-        <input value={amount} onChange={(event) => setAmount(event.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" />
+        <span className="amount-field"><input value={amount} onChange={(event) => setAmount(event.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" /></span>
       </label>
       <div className="quick-amounts">
         {[1, 5, 10, 25].map((value) => <button type="button" key={value} onClick={() => updateAmount(Number(amount || 0) + value)}>+${value}</button>)}
