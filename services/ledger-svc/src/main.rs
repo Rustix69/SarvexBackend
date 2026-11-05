@@ -608,7 +608,7 @@ async fn apply_entries(
             state.balance.checked_add(entry.amount)
         }
         .ok_or_else(|| Status::failed_precondition("ledger balance overflow"))?;
-        if must_stay_non_negative(&entry.account_code) && balance < 0 {
+        if breaches_floor(&entry.account_code, state.balance, balance) {
             return Err(Status::failed_precondition("insufficient funds"));
         }
         state.next_seq += 1;
@@ -761,6 +761,11 @@ fn lazy_account(code: &str) -> Option<(&'static str, Option<String>)> {
 fn must_stay_non_negative(code: &str) -> bool {
     is_user_non_negative(code) || code.starts_with("LIAB:HOUSE:UNSETTLED_TRADES:SX-")
 }
+/// An entry breaches the floor when it leaves a non-negative account below zero *and* lowers it.
+/// An account already below zero (legacy escrow) may still be topped up toward zero.
+fn breaches_floor(code: &str, before: i64, after: i64) -> bool {
+    must_stay_non_negative(code) && after < 0 && after < before
+}
 fn require_text(value: &str, field: &str) -> Result<(), Status> {
     if value.trim().is_empty() {
         Err(Status::invalid_argument(format!("{field} is required")))
@@ -884,6 +889,11 @@ mod tests {
         assert!(must_stay_non_negative("LIAB:HOUSE:UNSETTLED_TRADES:SX-RAINPHL-26OCT15"));
         assert!(!must_stay_non_negative("LIAB:HOUSE:UNSETTLED_TRADES:SXF-USDJPY-26OCT30"));
         assert!(must_stay_non_negative("LIAB:USER:u1:CASH"));
+        let esc = "LIAB:HOUSE:UNSETTLED_TRADES:SX-OPECP-26DEC-INC";
+        assert!(breaches_floor(esc, 100, -1));
+        assert!(breaches_floor(esc, -376, -400));
+        assert!(!breaches_floor(esc, -376, -322));
+        assert!(!breaches_floor(esc, 0, 50));
         assert!(!must_stay_non_negative("REVENUE:SETTLEMENT_ROUNDING"));
     }
 }
