@@ -419,7 +419,7 @@ pub struct BackfillReport {
 /// With `apply`, pays the closing proceeds of legs whose split was right and
 /// whose market has not settled (escrow still holds the money). Everything
 /// else is only listed.
-pub async fn backfill_close_proceeds(pool: &PgPool, ledger: &LedgerClient<Channel>, apply: bool) -> Result<BackfillReport, Status> {
+pub async fn backfill_close_proceeds(pool: &PgPool, ledger: &LedgerClient<Channel>, apply: bool, exclude: &[String]) -> Result<BackfillReport, Status> {
     let rows = sqlx::query(
         "SELECT f.fill_id, f.ticker, f.global_seq, f.count, f.price_ticks, f.maker_order_id, f.taker_order_id, f.maker_user_id, f.taker_user_id, \
          f.maker_side, f.maker_action, f.taker_side, f.taker_action, om.opening_qty_reserved AS maker_opening_qty, om.closing_qty_reserved AS maker_closing_qty, \
@@ -493,11 +493,19 @@ pub async fn backfill_close_proceeds(pool: &PgPool, ledger: &LedgerClient<Channe
                 opening_diff_micro,
                 status,
             };
-            if apply && status == "OWED_OPEN" {
-                pay_proceeds(ledger, &fill_id, leg.party, &leg.user_id, &ticker, proceeds).await?;
-                owed.status = "PAID";
-                report.paid += 1;
-                report.paid_micro_usdc += proceeds;
+            if status == "OWED_OPEN" && exclude.iter().any(|t| t == &ticker) {
+                owed.status = "EXCLUDED";
+            } else if apply && status == "OWED_OPEN" {
+                match pay_proceeds(ledger, &fill_id, leg.party, &leg.user_id, &ticker, proceeds).await {
+                    Ok(()) => {
+                        owed.status = "PAID";
+                        report.paid += 1;
+                        report.paid_micro_usdc += proceeds;
+                    }
+                    // Escrow cannot cover it: leave the leg owed and carry on.
+                    Err(error) if error.message().contains("insufficient funds") => owed.status = "BLOCKED",
+                    Err(error) => return Err(error),
+                }
             }
             report.owed.push(owed);
         }
@@ -550,7 +558,7 @@ pub fn print_report(report: &BackfillReport, apply: bool) {
         );
     }
     let usdc = |micro: i64| micro as f64 / 1_000_000.0;
-    for status in ["OWED_OPEN", "PAID", "OWED_SETTLED", "REVIEW_SPLIT"] {
+    for status in ["OWED_OPEN", "PAID", "BLOCKED", "EXCLUDED", "OWED_SETTLED", "REVIEW_SPLIT"] {
         let rows: Vec<&Owed> = report.owed.iter().filter(|owed| owed.status == status).collect();
         let proceeds: i64 = rows.iter().map(|owed| owed.proceeds).sum();
         let diff: i64 = rows.iter().map(|owed| owed.opening_diff_micro).sum();

@@ -66,7 +66,9 @@ async fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("backfill-close-proceeds") {
         let apply = args.iter().any(|arg| arg == "--apply");
-        let report = posting::backfill_close_proceeds(&pool, &ledger, apply)
+        // `--exclude TICKER` (repeatable) leaves that market's legs unpaid.
+        let exclude: Vec<String> = args.windows(2).filter(|w| w[0] == "--exclude").map(|w| w[1].clone()).collect();
+        let report = posting::backfill_close_proceeds(&pool, &ledger, apply, &exclude)
             .await
             .map_err(|status| anyhow::anyhow!(status.to_string()))?;
         posting::print_report(&report, apply);
