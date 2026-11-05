@@ -755,10 +755,11 @@ fn lazy_account(code: &str) -> Option<(&'static str, Option<String>)> {
     is_clearing_account(code).then_some(("LIABILITY", None))
 }
 
-/// Accounts that may never go below zero: user cash, holds and margin, and each market's escrow,
-/// which pays closing proceeds and settlement and must never pay out more than it holds.
+/// Accounts that may never go below zero: user cash, holds and margin, and each binary market's
+/// escrow, which pays closing proceeds and settlement and must never pay out more than it holds.
+/// Futures (`SXF-`) escrow is a net-flow account that legitimately runs negative, so it is exempt.
 fn must_stay_non_negative(code: &str) -> bool {
-    is_user_non_negative(code) || code.starts_with("LIAB:HOUSE:UNSETTLED_TRADES:")
+    is_user_non_negative(code) || code.starts_with("LIAB:HOUSE:UNSETTLED_TRADES:SX-")
 }
 fn require_text(value: &str, field: &str) -> Result<(), Status> {
     if value.trim().is_empty() {
@@ -881,6 +882,7 @@ mod tests {
         assert!(is_user_cash_or_holds("LIAB:USER:u1:HOLDS"));
         assert!(!is_user_cash_or_holds("ASSET:HOUSE:WALLET"));
         assert!(must_stay_non_negative("LIAB:HOUSE:UNSETTLED_TRADES:SX-RAINPHL-26OCT15"));
+        assert!(!must_stay_non_negative("LIAB:HOUSE:UNSETTLED_TRADES:SXF-USDJPY-26OCT30"));
         assert!(must_stay_non_negative("LIAB:USER:u1:CASH"));
         assert!(!must_stay_non_negative("REVENUE:SETTLEMENT_ROUNDING"));
     }
