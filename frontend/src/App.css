@@ -2472,3 +2472,42 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
   text-transform: none;
 }
 .amount-input.has-field .amount-field input { padding-left: 32px; box-sizing: border-box; }
+
+/* CLI page */
+.cli-page { max-width: 980px; margin: 0 auto; padding: 32px 16px 72px; color: var(--pf-text); font-family: var(--pf-mono); }
+.cli-hero { display: flex; gap: 14px; align-items: flex-start; padding-bottom: 22px; border-bottom: 1px solid var(--pf-line); }
+.cli-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border: 1px solid var(--pf-line2); background: var(--pf-raise); color: var(--pf-mid); }
+.cli-page .cli-hero h1 { margin: 0 0 6px; font-family: var(--pf-mono); font-size: 22px; font-weight: 600; font-style: normal; letter-spacing: 0.04em; text-transform: uppercase; color: var(--pf-text) !important; }
+.cli-page .cli-hero h1 span { color: var(--pf-dim) !important; }
+.cli-hero p { margin: 0; max-width: 640px; color: var(--pf-mid); font-size: 13px; line-height: 1.6; }
+.cli-section { padding: 22px 0 0; }
+.cli-section h2 { margin: 0 0 8px; font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--pf-dim); font-weight: 600; }
+.cli-section p { margin: 0 0 10px; color: var(--pf-mid); font-size: 13px; line-height: 1.65; }
+.cli-section code { color: var(--pf-text); background: var(--pf-raise); padding: 1px 5px; font-size: 12px; overflow-wrap: anywhere; }
+.cli-code { position: relative; border: 1px solid var(--pf-line); background: #070707; }
+.cli-code pre { margin: 0; padding: 12px 84px 12px 12px; overflow-x: auto; color: var(--pf-green); font-size: 12px; line-height: 1.6; white-space: pre; }
+.cli-code button { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--pf-line2); background: var(--pf-raise); color: var(--pf-mid); font: inherit; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; }
+.cli-code button:hover { color: var(--pf-text); border-color: #6a6a6a; }
+.cli-steps { display: grid; gap: 14px; }
+.cli-step { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 12px; align-items: start; }
+.cli-step > div { min-width: 0; }
+.cli-step-n { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--pf-line2); color: var(--pf-dim); font-size: 11px; }
+.cli-step p { margin-bottom: 6px; }
+.cli-note { margin-top: 14px !important; }
+.cli-table { border: 1px solid var(--pf-line); background: var(--pf-panel); }
+.cli-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 12px; padding: 10px 12px; border-top: 1px solid var(--pf-line); font-size: 12px; }
+.cli-row:first-child { border-top: 0; }
+.cli-row span { color: var(--pf-mid); }
+.cli-table-narrow .cli-row { grid-template-columns: 56px minmax(0, 1fr); }
+.cli-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 12px; }
+.cli-card { padding: 14px; border: 1px solid var(--pf-line); background: var(--pf-panel); min-width: 0; }
+.cli-card h3 { margin: 0 0 8px; font-size: 13px; color: var(--pf-text); }
+.cli-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cli-chips code { border: 1px solid var(--pf-line); }
+@media (max-width: 640px) {
+  .cli-code pre { padding-right: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cli-code button { position: static; margin: 0 8px 8px auto; }
+  .cli-code { display: flex; flex-direction: column; }
+  .cli-row { grid-template-columns: 1fr; gap: 4px; }
+  .cli-table-narrow .cli-row { grid-template-columns: 44px minmax(0, 1fr); }
+}

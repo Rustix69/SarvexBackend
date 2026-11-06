@@ -36,6 +36,7 @@ import { BinaryCard } from './vendor/binary-cards/BinaryMarkets'
 import { BINARY_CSS } from './vendor/binary-cards/binary-core'
 import { CARD_CSS } from './vendor/futures-cards/cards-core'
 import TradingApiPage from './TradingApiPage'
+import CliPage from './CliPage'
 import { dualLadders, outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
 import './App.css'
 
@@ -111,6 +112,7 @@ function viewFromPath(pathname) {
   if (pathname === '/profile') return 'profile'
   if (pathname === '/trading-api') return 'trading-api'
   if (pathname === '/websocket-playground') return 'websocket-playground'
+  if (pathname === '/cli') return 'cli'
   if (pathname === '/requests') return 'requests'
   return 'markets' // /discover and anything unknown
 }
@@ -123,6 +125,7 @@ function pathForView(view) {
   if (view === 'profile') return '/profile'
   if (view === 'trading-api') return '/trading-api'
   if (view === 'websocket-playground') return '/websocket-playground'
+  if (view === 'cli') return '/cli'
   if (view === 'trade') return '/terminal'
   if (view === 'requests') return '/requests'
   return '/discover'
@@ -905,6 +908,8 @@ function App() {
         <ProfilePage api={api} account={account} onLogout={logout} />
       ) : activeView === 'trading-api' ? (
         <TradingApiPage key="trading-api" baseUrl={API_BASE} token={token} />
+      ) : activeView === 'cli' ? (
+        <CliPage key="cli" />
       ) : activeView === 'websocket-playground' ? (
         <TradingApiPage key="websocket-playground" baseUrl={API_BASE} token={token} initialItemId="ws-playground" />
       ) : activeView === 'trade' && selectedMarket && selectedIsFuture ? (
@@ -1032,6 +1037,7 @@ function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMar
           <button className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('requests')}>Requests</button>
           <button className={activeView === 'trading-api' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('trading-api')}>Trading API</button>
           <button className={activeView === 'websocket-playground' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('websocket-playground')}>WebSocket Playground</button>
+          <button className={activeView === 'cli' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('cli')}>CLI</button>
         </nav>
       </div>
       <div className="user-cluster">
