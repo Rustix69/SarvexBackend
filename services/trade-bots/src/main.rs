@@ -63,6 +63,26 @@ struct Market {
     max_order_size: i64,
     #[serde(default)]
     position_limit_per_user: i64,
+    #[serde(default)]
+    close_at: Option<String>,
+    #[serde(default)]
+    expected_resolution_at: Option<String>,
+}
+
+impl Market {
+    /// True once the market's close time (or, without one, its expected resolution time) has
+    /// passed: such a contract is waiting to be settled and must not be quoted or traded.
+    fn is_expired(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let parse = |value: &Option<String>| {
+            value
+                .as_deref()
+                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                .map(|time| time.with_timezone(&chrono::Utc))
+        };
+        parse(&self.close_at)
+            .or_else(|| parse(&self.expected_resolution_at))
+            .is_some_and(|deadline| deadline <= now)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -404,6 +424,7 @@ async fn load_markets(client: &Client, config: &Config) -> Result<Vec<Market>> {
         .filter(|market| {
             !market.ticker.is_empty() && market.max_price_ticks > market.min_price_ticks
         })
+        .filter(|market| !market.is_expired(chrono::Utc::now()))
         .filter(|market| {
             config.tickers.is_empty()
                 || config.tickers.iter().any(|ticker| ticker == &market.ticker)
@@ -750,7 +771,22 @@ mod tests {
             max_price_ticks: 99,
             max_order_size: 250_000,
             position_limit_per_user: 100_000,
+            close_at: None,
+            expected_resolution_at: None,
         }
+    }
+
+    #[test]
+    fn expired_markets_are_detected_by_close_then_resolution_time() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-06T00:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let mut m = market();
+        assert!(!m.is_expired(now), "no times: still tradable");
+        m.expected_resolution_at = Some("2026-10-01T00:00:00+00:00".to_owned());
+        assert!(m.is_expired(now), "past resolution, no close time");
+        m.close_at = Some("2026-12-01T00:00:00+00:00".to_owned());
+        assert!(!m.is_expired(now), "close time in the future wins");
+        m.close_at = Some("2026-11-05T23:59:59+00:00".to_owned());
+        assert!(m.is_expired(now), "past close");
     }
 
     #[test]
