@@ -997,6 +997,79 @@ function App() {
   )
 }
 
+const DOCS_ITEMS = [
+  ['trading-api', 'Trading API', 'REST reference and live request tester'],
+  ['websocket-playground', 'WebSocket Playground', 'Stream live books and fills'],
+  ['cli', 'CLI', 'Trade from your terminal or connect an AI agent'],
+]
+
+function DocsMenu({ activeView, onNavigateView }) {
+  const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState({ left: 0, top: 0 })
+  const buttonRef = useRef(null)
+  const menuRef = useRef(null)
+  const active = DOCS_ITEMS.some(([id]) => id === activeView)
+
+  const toggle = () => {
+    if (!open && buttonRef.current) {
+      const rect = buttonRef.current.getBoundingClientRect()
+      setPos({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 276)), top: rect.bottom })
+    }
+    setOpen((value) => !value)
+  }
+
+  useEffect(() => {
+    if (!open) return undefined
+    const close = (event) => {
+      if (event.type === 'keydown') { if (event.key === 'Escape') setOpen(false); return }
+      if (buttonRef.current?.contains(event.target) || menuRef.current?.contains(event.target)) return
+      setOpen(false)
+    }
+    const dismiss = () => setOpen(false)
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close)
+    window.addEventListener('resize', dismiss)
+    window.addEventListener('scroll', dismiss, true)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', close)
+      window.removeEventListener('resize', dismiss)
+      window.removeEventListener('scroll', dismiss, true)
+    }
+  }, [open])
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        className={active ? 'nav-link nav-docs active' : 'nav-link nav-docs'}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={toggle}
+      >
+        Docs <ChevronDown size={12} />
+      </button>
+      {open ? (
+        <div className="docs-menu" role="menu" ref={menuRef} style={{ left: pos.left, top: pos.top }}>
+          {DOCS_ITEMS.map(([id, label, hint]) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitem"
+              className={activeView === id ? 'docs-item active' : 'docs-item'}
+              onClick={() => { setOpen(false); onNavigateView(id) }}
+            >
+              <strong>{label}</strong>
+              <small>{hint}</small>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMarkets, onTerminal, onNavigateView, activeView, searchQuery, onSearchChange, searchMarkets, onSelectMarket }) {
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const searchResults = normalizedQuery
@@ -1035,9 +1108,7 @@ function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMar
           <button className={activeView === 'portfolio' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('portfolio')}>Portfolio</button>
           <button className={activeView === 'margin' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('margin')}>Margin</button>
           <button className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('requests')}>Requests</button>
-          <button className={activeView === 'trading-api' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('trading-api')}>Trading API</button>
-          <button className={activeView === 'websocket-playground' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('websocket-playground')}>WebSocket Playground</button>
-          <button className={activeView === 'cli' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('cli')}>CLI</button>
+          <DocsMenu activeView={activeView} onNavigateView={onNavigateView} />
         </nav>
       </div>
       <div className="user-cluster">
