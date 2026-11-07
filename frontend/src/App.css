@@ -2511,3 +2511,20 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
   .cli-row { grid-template-columns: 1fr; gap: 4px; }
   .cli-table-narrow .cli-row { grid-template-columns: 44px minmax(0, 1fr); }
 }
+.cli-repo-link { display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; color: var(--pf-mid); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; text-decoration: none; border-bottom: 1px solid var(--pf-line2); }
+.cli-repo-link:hover { color: var(--pf-text); }
+.cli-three { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.cli-three li { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 12px; align-items: start; color: var(--pf-mid); font-size: 13px; line-height: 1.6; }
+.cli-three b { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--pf-line2); color: var(--pf-dim); font-size: 11px; font-weight: 400; }
+.cli-three strong { color: var(--pf-text); font-weight: 600; }
+.cli-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.cli-tabs button { padding: 7px 12px; border: 1px solid var(--pf-line2); background: var(--pf-panel); color: var(--pf-dim); font: inherit; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; }
+.cli-tabs button:hover { color: var(--pf-text); }
+.cli-tabs button.active { background: var(--pf-raise); color: var(--pf-text); border-color: #7a7a7a; }
+.cli-callout { display: grid; gap: 4px; margin: 14px 0 4px; padding: 12px 14px; border: 1px solid var(--pf-line2); border-left: 3px solid var(--pf-gold); background: var(--pf-panel); font-size: 12px; line-height: 1.6; }
+.cli-callout strong { color: var(--pf-text); }
+.cli-callout span { color: var(--pf-mid); }
+.cli-page .cli-sub { margin: 18px 0 8px; font-family: var(--pf-mono); font-size: 12px; font-weight: 600; font-style: normal; color: var(--pf-mid) !important; }
+.cli-prompts { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.cli-prompts li { padding: 9px 12px; border: 1px solid var(--pf-line); background: var(--pf-panel); color: var(--pf-mid); font-size: 12px; line-height: 1.55; }
+.cli-prompts li::before { content: '> '; color: var(--pf-green); }
