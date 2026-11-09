@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Check, Copy, ExternalLink, TerminalSquare } from 'lucide-react'
 
-const REPO = 'https://github.com/Rustix69/SarvaexCLI'
-const RAW = 'https://raw.githubusercontent.com/Rustix69/SarvaexCLI/main'
+const REPO = 'https://github.com/Quantinsider/SarvaexCLI'
+const RAW = 'https://raw.githubusercontent.com/Quantinsider/SarvaexCLI/main'
 
 const INSTALLS = [
   {
