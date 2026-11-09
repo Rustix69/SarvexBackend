@@ -37,7 +37,7 @@ import { BINARY_CSS } from './vendor/binary-cards/binary-core'
 import { CARD_CSS } from './vendor/futures-cards/cards-core'
 import TradingApiPage from './TradingApiPage'
 import CliPage from './CliPage'
-import { dualLadders, outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
+import { outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
 import './App.css'
 
 registerStyles('sarvexKlineTheme', {
@@ -2100,6 +2100,8 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
   const quotes = outcomeQuotes(orderbook)
   // A click on a price (book or contract row) fills in the trade ticket.
   const [preset, setPreset] = useState(null)
+  // The ticket's Yes/No choice also decides which side of the book is shown.
+  const [outcome, setOutcome] = useState('YES')
   const pick = (next) => {
     setPreset({ ...next, key: Date.now() })
     document.querySelector('#trade-ticket')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -2142,7 +2144,7 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
       </section>
 
       <aside className="trade-side">
-        <OrderBook book={orderbook} market={market} onPick={pick} />
+        <OrderBook book={orderbook} market={market} onPick={pick} outcome={outcome} onOutcomeChange={setOutcome} />
         <div className="trade-ticket-column">
           <TradeTicket
             market={market}
@@ -2152,6 +2154,8 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
             busy={busy}
             onTrade={onTrade}
             preset={preset}
+            outcome={outcome}
+            onOutcomeChange={setOutcome}
           />
           <PositionSnapshot position={position} mark={last} market={market} authed={authed} />
         </div>
@@ -2478,9 +2482,8 @@ function MarginPreviewLine({ preview }) {
   )
 }
 
-function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade, preset }) {
+function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade, preset, outcome, onOutcomeChange: setOutcome }) {
   const [tab, setTab] = useState('buy')
-  const [outcome, setOutcome] = useState('YES')
   const [orderType, setOrderType] = useState('market')
   const [limitInput, setLimitInput] = useState(String(bestAsk || bestBid || 50))
   const [amount, setAmount] = useState('10')
@@ -3125,13 +3128,10 @@ function formatPortfolioOrderStatus(order) {
   return total > 0 ? `Partial (${filled}/${total} filled)` : label
 }
 
-const BOOK_VIEWS = [['BOTH', 'Both'], ['YES', 'Yes'], ['NO', 'No']]
+const BOOK_VIEWS = [['YES', 'Yes'], ['NO', 'No']]
 
-function OrderBook({ book, market, onPick }) {
+function OrderBook({ book, market, onPick, outcome = 'YES', onOutcomeChange }) {
   const scalar = isFutureMarket(market)
-  // One book underneath, kept in YES prices. Like Kalshi, a binary can be read
-  // as YES or as NO; "Both" shows the two ladders side by side.
-  const [view, setView] = useState('BOTH')
   if (scalar) {
     return (
       <section className="book-card">
@@ -3140,35 +3140,21 @@ function OrderBook({ book, market, onPick }) {
       </section>
     )
   }
-  const pickLevel = (outcome) => (onPick ? (type, price) => onPick(ticketPreset(outcome, type, price)) : undefined)
-  let body
-  if (view === 'BOTH') {
-    const ladders = dualLadders(book)
-    body = (
-      <div className="book-dual">
-        {['YES', 'NO'].map((outcome) => (
-          <div key={outcome} className="book-dual-col">
-            <div className={`book-dual-title ${outcome === 'NO' ? 'no' : 'yes'}`}>{outcome === 'NO' ? 'No' : 'Yes'}</div>
-            <BookLadder asks={ladders[outcome].asks} bids={ladders[outcome].bids} spreadLabel={`${spread(outcomeBook(book, outcome))}¢`} market={market} compact onPick={pickLevel(outcome)} />
-          </div>
-        ))}
-      </div>
-    )
-  } else {
-    const one = outcomeBook(book, view)
-    body = <BookLadder asks={[...one.asks].reverse()} bids={one.bids} spreadLabel={`${spread(one)}¢`} market={market} onPick={pickLevel(view)} />
-  }
+  // One book underneath, kept in YES prices. It is shown for the outcome the
+  // ticket is on: Yes shows the Yes book, No shows the No book.
+  const pickLevel = (next) => (onPick ? (type, price) => onPick(ticketPreset(next, type, price)) : undefined)
+  const one = outcomeBook(book, outcome)
   return (
     <section className="book-card">
       <h3>
         <i className="pf-tag">OB</i>Order book
         <span className="book-outcome-toggle" role="group" aria-label="Show the book for">
           {BOOK_VIEWS.map(([key, label]) => (
-            <button key={key} type="button" className={`${key.toLowerCase()}${view === key ? ' active' : ''}`} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>
+            <button key={key} type="button" className={`${key.toLowerCase()}${outcome === key ? ' active' : ''}`} aria-pressed={outcome === key} onClick={() => onOutcomeChange?.(key)}>{label}</button>
           ))}
         </span>
       </h3>
-      {body}
+      <BookLadder asks={[...one.asks].reverse()} bids={one.bids} spreadLabel={`${spread(one)}¢`} market={market} onPick={pickLevel(outcome)} />
     </section>
   )
 }
