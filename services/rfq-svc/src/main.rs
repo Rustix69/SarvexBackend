@@ -8,8 +8,8 @@ use sarvex_contracts::sarvex::v1::{
     ref_data_client::RefDataClient,
     rfq_service_server::{RfqService, RfqServiceServer},
     AcceptQuoteRequest, CancelQuoteRequest, CancelRfqRequest, CreateRfqRequest, GetRfqRequest,
-    ListQuotesRequest, ListQuotesResponse, Rfq, RfqQuote, RfqQuoteStatus, RfqStatus,
-    SubmitQuoteRequest,
+    ListQuotesRequest, ListQuotesResponse, ListRfqsRequest, ListRfqsResponse, Rfq, RfqQuote,
+    RfqQuoteStatus, RfqStatus, SubmitQuoteRequest,
 };
 use sarvex_db::connect;
 use sqlx::{postgres::PgPool, QueryBuilder, Row};
@@ -172,6 +172,56 @@ impl RfqService for RfqServiceImpl {
         .map_err(internal)?
         .ok_or_else(|| Status::not_found("rfq not found"))?;
         Ok(Response::new(rfq_from_row(&row)))
+    }
+
+    async fn list_rfqs(
+        &self,
+        request: Request<ListRfqsRequest>,
+    ) -> Result<Response<ListRfqsResponse>, Status> {
+        let request = request.into_inner();
+        if request.user_id.trim().is_empty() {
+            return Err(Status::invalid_argument("user_id is required"));
+        }
+        let role = parse_list_role(&request.role).map_err(Status::invalid_argument)?;
+        let limit = i64::from(if request.limit <= 0 { 50 } else { request.limit.clamp(1, 200) });
+        let mut query = QueryBuilder::new(format!("{RFQ_SELECT} WHERE ("));
+        let created = "creator_user_id = ";
+        let quoted = "rfq_id IN (SELECT rfq_id FROM rfq.quotes WHERE maker_user_id = ";
+        match role {
+            ListRole::Creator => {
+                query.push(created).push_bind(&request.user_id);
+            }
+            ListRole::Maker => {
+                query.push(quoted).push_bind(&request.user_id).push(")");
+            }
+            ListRole::Any => {
+                query.push(created).push_bind(&request.user_id);
+                query.push(" OR ").push(quoted).push_bind(&request.user_id).push(")");
+            }
+        }
+        query.push(")");
+        if request.status != RfqStatus::Unspecified as i32 {
+            let name = rfq_status_name(request.status)
+                .ok_or_else(|| Status::invalid_argument("unknown rfq status"))?;
+            query.push(" AND status = ").push_bind(name);
+        }
+        if !request.ticker.trim().is_empty() {
+            query.push(" AND ticker = ").push_bind(request.ticker.trim().to_owned());
+        }
+        if !request.cursor.trim().is_empty() {
+            let (created_at, rfq_id) = parse_list_cursor(&request.cursor).map_err(Status::invalid_argument)?;
+            query.push(" AND (created_at, rfq_id) < (").push_bind(created_at).push(", ").push_bind(rfq_id).push(")");
+        }
+        query.push(" ORDER BY created_at DESC, rfq_id DESC LIMIT ").push_bind(limit);
+        let rows = query.build().fetch_all(&self.pool).await.map_err(internal)?;
+        let next_cursor = if rows.len() as i64 == limit {
+            rows.last()
+                .map(|row| list_cursor(row.get("created_at"), &row.get::<String, _>("rfq_id")))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Ok(Response::new(ListRfqsResponse { rfqs: rows.iter().map(rfq_from_row).collect(), next_cursor }))
     }
 
     async fn list_quotes(
@@ -414,6 +464,49 @@ fn quote_from_row(row: &sqlx::postgres::PgRow) -> RfqQuote {
     }
 }
 
+/// Whose RFQs a listing covers.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum ListRole {
+    Creator,
+    Maker,
+    Any,
+}
+
+fn parse_list_role(value: &str) -> Result<ListRole, String> {
+    match value.trim().to_ascii_uppercase().as_str() {
+        "" | "CREATOR" => Ok(ListRole::Creator),
+        "MAKER" => Ok(ListRole::Maker),
+        "ANY" => Ok(ListRole::Any),
+        other => Err(format!("role must be CREATOR, MAKER or ANY (got '{other}')")),
+    }
+}
+
+fn rfq_status_name(value: i32) -> Option<&'static str> {
+    Some(match RfqStatus::try_from(value).ok()? {
+        RfqStatus::Open => "OPEN",
+        RfqStatus::AcceptedPendingExecution => "ACCEPTED_PENDING_EXECUTION",
+        RfqStatus::Executed => "EXECUTED",
+        RfqStatus::Cancelled => "CANCELLED",
+        RfqStatus::Expired => "EXPIRED",
+        RfqStatus::Rejected => "REJECTED",
+        RfqStatus::Unspecified => return None,
+    })
+}
+
+/// A page boundary: the creation time (to the microsecond) and id of the last RFQ shown.
+fn list_cursor(created_at: DateTime<Utc>, rfq_id: &str) -> String {
+    format!("{}|{}", created_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true), rfq_id)
+}
+
+fn parse_list_cursor(cursor: &str) -> Result<(DateTime<Utc>, String), String> {
+    let (time, id) = cursor.split_once('|').ok_or("invalid cursor")?;
+    let created_at = DateTime::parse_from_rfc3339(time).map_err(|_| "invalid cursor")?.with_timezone(&Utc);
+    if id.is_empty() {
+        return Err("invalid cursor".into());
+    }
+    Ok((created_at, id.to_owned()))
+}
+
 fn rfq_status(value: &str) -> i32 {
     match value {
         "OPEN" => RfqStatus::Open as i32,
@@ -454,4 +547,38 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
 }
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn roles_default_to_creator_and_reject_unknown_words() {
+        assert_eq!(parse_list_role("").unwrap(), ListRole::Creator);
+        assert_eq!(parse_list_role(" creator ").unwrap(), ListRole::Creator);
+        assert_eq!(parse_list_role("maker").unwrap(), ListRole::Maker);
+        assert_eq!(parse_list_role("ANY").unwrap(), ListRole::Any);
+        assert!(parse_list_role("everyone").is_err());
+    }
+
+    #[test]
+    fn status_names_round_trip_with_the_stored_values() {
+        for stored in ["OPEN", "ACCEPTED_PENDING_EXECUTION", "EXECUTED", "CANCELLED", "EXPIRED", "REJECTED"] {
+            assert_eq!(rfq_status_name(rfq_status(stored)), Some(stored));
+        }
+        assert_eq!(rfq_status_name(RfqStatus::Unspecified as i32), None);
+        assert_eq!(rfq_status_name(99), None);
+    }
+
+    #[test]
+    fn page_cursors_keep_microseconds_and_reject_garbage() {
+        let t = DateTime::parse_from_rfc3339("2026-11-12T20:01:02.123456Z").unwrap().with_timezone(&Utc);
+        let cursor = list_cursor(t, "rfq_abc");
+        assert_eq!(cursor, "2026-11-12T20:01:02.123456Z|rfq_abc");
+        assert_eq!(parse_list_cursor(&cursor).unwrap(), (t, "rfq_abc".to_owned()));
+        for bad in ["", "nonsense", "2026-11-12T20:01:02Z|", "|rfq_abc", "yesterday|rfq_abc"] {
+            assert!(parse_list_cursor(bad).is_err(), "{bad}");
+        }
+    }
 }

@@ -10,6 +10,7 @@ import "sarvex/v1/common.proto";
 service RfqService {
   rpc CreateRfq(CreateRfqRequest) returns (Rfq);
   rpc GetRfq(GetRfqRequest) returns (Rfq);
+  rpc ListRfqs(ListRfqsRequest) returns (ListRfqsResponse);
   rpc ListQuotes(ListQuotesRequest) returns (ListQuotesResponse);
   rpc CancelRfq(CancelRfqRequest) returns (Rfq);
   rpc SubmitQuote(SubmitQuoteRequest) returns (RfqQuote);
@@ -73,6 +74,23 @@ message CreateRfqRequest {
   int64 requested_count = 6;
   google.protobuf.Timestamp expires_at = 7;
   string idempotency_key = 8;
+}
+
+message ListRfqsRequest {
+  string user_id = 1;
+  // CREATOR (default): RFQs the user created. MAKER: RFQs the user has quoted. ANY: both.
+  string role = 2;
+  // RFQ_STATUS_UNSPECIFIED means any status.
+  RfqStatus status = 3;
+  string ticker = 4;
+  int32 limit = 5;
+  // From a previous response; lists the next, older page.
+  string cursor = 6;
+}
+
+message ListRfqsResponse {
+  repeated Rfq rfqs = 1;
+  string next_cursor = 2;
 }
 
 message GetRfqRequest {

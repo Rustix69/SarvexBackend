@@ -13,12 +13,14 @@ p = argparse.ArgumentParser()
 p.add_argument("--api", default="https://api.sarvaex.com")
 p.add_argument("--ticker", default="SX-FEDUB-26DEC-T4.00")
 p.add_argument("--user", default=None, help="default: a fresh u_apitest_<timestamp> each run")
+p.add_argument("--with-phase-d", action="store_true", help="also test rate-limit headers, account limits, portfolio, notifications and RFQ listing")
 p.add_argument("--with-triggers", action="store_true", help="also test futures trigger orders (needs a gateway with them)")
 p.add_argument("--futures-ticker", default="SXF-FFUB-26DEC", help="liquid OPEN futures contract for --with-triggers")
 args = p.parse_args()
 RUN = str(int(time.time()))
 fails = []
 last_ms = 0
+last_headers = {}
 
 
 def call(method, path, body=None, token=None, key=None, apikey=None):
@@ -30,14 +32,16 @@ def call(method, path, body=None, token=None, key=None, apikey=None):
     if apikey:
         headers["X-API-Key"] = apikey
     data = json.dumps(body).encode() if body is not None else None
-    global last_ms
+    global last_ms, last_headers
     t0 = time.time()
     req = urllib.request.Request(args.api + path, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             code, text = r.status, r.read().decode()
+            last_headers = {k.lower(): v for k, v in r.headers.items()}
     except urllib.error.HTTPError as e:
         code, text = e.code, e.read().decode()
+        last_headers = {k.lower(): v for k, v in e.headers.items()}
     except (TimeoutError, urllib.error.URLError, OSError) as e:
         code, text = 0, json.dumps({"transport_error": f"{method} {path}: {e}"})
     last_ms = int((time.time() - t0) * 1000)
@@ -159,6 +163,113 @@ if key:
     if key_id:
         code, js = call("DELETE", f"/v1/account/api-keys/{key_id}", token=token)
         check("revoke key", code in (200, 204), js)
+
+def phase_d_checks():
+    """Rate-limit headers, tighten-only account limits, portfolio, notifications, RFQ listing."""
+    def new_user(tag):
+        u = f"u_apitest_{tag}_{RUN}"
+        _, js = call("POST", "/v1/auth/register", {"name": "API Smoke Test", "user_id": u,
+                     "email": f"{u}@example.com", "password": secrets.token_urlsafe(18)})
+        tok = js.get("token")
+        call("POST", "/v1/demo/deposits/credit", {"amount_usdc": 100, "note": "smoke"}, tok, f"smoke-fund-{tag}-{RUN}")
+        return tok
+
+    ta, tb = new_user("da"), new_user("db")
+    check("two Phase D users registered", bool(ta and tb))
+
+    # --- X-RateLimit headers on a read and on a write
+    code, js = call("GET", "/v1/account/balance", token=ta)
+    h = last_headers
+    check("read carries X-RateLimit-* headers", code == 200 and h.get("x-ratelimit-bucket") == "read"
+          and int(h.get("x-ratelimit-limit", 0)) > 0 and 0 <= int(h.get("x-ratelimit-remaining", -1)) <= int(h.get("x-ratelimit-limit", 0))
+          and 0 < int(h.get("x-ratelimit-reset", 0)) <= 60, {k: v for k, v in h.items() if k.startswith("x-ratelimit")})
+    code, js = call("POST", "/v1/account/cancel-after", {"seconds": 0}, ta, f"smoke-rl-{RUN}")
+    check("write is counted in its own bucket", code == 200 and last_headers.get("x-ratelimit-bucket") == "write", {k: v for k, v in last_headers.items() if k.startswith("x-ratelimit")})
+
+    # --- account limits: read, tighten, refuse to raise
+    code, lim = call("GET", "/v1/account/limits", token=ta)
+    cur = lim.get("max_order_size_micro_usdc", 0)
+    check("GET /v1/account/limits", code == 200 and cur > 0 and "daily_loss_limit_micro_usdc" in lim, (code, lim))
+    new = cur // 2
+    code, js = call("PUT", "/v1/account/limits", {"max_order_size_micro_usdc": new}, ta, f"smoke-lim1-{RUN}")
+    check("lower max order size", code == 200 and js.get("limits", {}).get("max_order_size_micro_usdc") == new
+          and js.get("changed", [{}])[0].get("field") == "max_order_size_micro_usdc", (code, js))
+    code, js = call("PUT", "/v1/account/limits", {"max_order_size_micro_usdc": cur}, ta, f"smoke-lim2-{RUN}")
+    check("raising a limit is refused -> LIMIT_CANNOT_BE_RAISED", code == 400 and js.get("error", {}).get("code") == "LIMIT_CANNOT_BE_RAISED"
+          and js["error"].get("current") == new, (code, js))
+    code, lim2 = call("GET", "/v1/account/limits", token=ta)
+    check("a refused raise changed nothing", lim2.get("max_order_size_micro_usdc") == new, lim2)
+    code, js = call("PUT", "/v1/account/limits", {"max_order_size_micro_usdc": new}, ta, f"smoke-lim3-{RUN}")
+    check("asking for the current value is a no-op", code == 200 and js.get("changed") == [], (code, js))
+    code, js = call("PUT", "/v1/account/limits", {}, ta, f"smoke-lim4-{RUN}")
+    check("an empty limits request -> 400", code == 400, (code, js))
+    code, js = call("PUT", "/v1/account/limits", {"per_contract_position_limit": {args.ticker: 10_000_000}}, ta, f"smoke-lim5-{RUN}")
+    check("per-contract limit above the contract's own is refused", code == 400 and js.get("error", {}).get("code") == "LIMIT_CANNOT_BE_RAISED", (code, js))
+    code, js = call("PUT", "/v1/account/limits", {"per_contract_position_limit": {args.ticker: 5}}, ta, f"smoke-lim6-{RUN}")
+    check("lower a per-contract limit", code == 200 and js.get("limits", {}).get("per_contract_position_limit", {}).get(args.ticker) == 5, (code, js))
+    code, js = call("PUT", "/v1/account/limits", {"per_contract_position_limit": {args.ticker: 6}}, ta, f"smoke-lim7-{RUN}")
+    check("then raising it back is refused", code == 400, (code, js))
+    code, js = call("PUT", "/v1/account/limits", {"max_order_size_micro_usdc": new - 1}, tb, f"smoke-lim8-{RUN}")
+    check("another account's limits are independent", code == 200 and js["limits"]["max_order_size_micro_usdc"] == new - 1, (code, js))
+
+    # --- portfolio
+    code, pf = call("GET", "/v1/account/portfolio", token=ta)
+    check("GET /v1/account/portfolio", code == 200 and {"as_of", "account", "positions", "margin", "working"} <= set(pf)
+          and "equity_micro_usdc" in pf.get("account", {}) and pf["working"].get("pending_triggers") == 0, (code, list(pf)[:8]))
+    code, risk = call("GET", "/v1/account/risk", token=ta)
+    check("portfolio account block equals /v1/account/risk", code == 200 and pf.get("account", {}).get("equity_micro_usdc") == risk.get("equity_micro_usdc")
+          and pf["account"].get("limits") == risk.get("limits"), (pf.get("account", {}).get("equity_micro_usdc"), risk.get("equity_micro_usdc")))
+
+    # --- notifications: the limit change and a new API key each leave one
+    code, js = call("POST", "/v1/account/api-keys", {"name": f"smoke-n-{RUN}", "scopes": ["markets:read"]}, ta)
+    key_id = js.get("key_id")
+    code, ns = call("GET", "/v1/account/notifications", token=ta)
+    kinds = [n.get("kind") for n in ns.get("notifications", [])]
+    check("notifications list shows LIMITS_TIGHTENED and API_KEY_CREATED, newest first",
+          code == 200 and "LIMITS_TIGHTENED" in kinds and "API_KEY_CREATED" in kinds and kinds.index("API_KEY_CREATED") < kinds.index("LIMITS_TIGHTENED")
+          and ns.get("unread_count", 0) >= 2, (code, kinds, ns.get("unread_count")))
+    code, other = call("GET", "/v1/account/notifications", token=tb)
+    check("another user's notifications are separate", code == 200 and "API_KEY_CREATED" not in [n.get("kind") for n in other.get("notifications", [])], (code, other.get("count")))
+    code, only_unread = call("GET", "/v1/account/notifications?unread=true&limit=1", token=ta)
+    check("unread filter and page size", code == 200 and only_unread.get("count") == 1 and only_unread.get("next_before"), (code, only_unread.get("count"), only_unread.get("next_before")))
+    first_id = ns["notifications"][0]["notification_id"]
+    code, js = call("POST", "/v1/account/notifications/read", {"ids": [first_id]}, ta)
+    check("mark one read", code == 200 and js.get("marked") == 1 and js.get("unread_count") == ns["unread_count"] - 1, (code, js))
+    code, js = call("POST", "/v1/account/notifications/read", {"ids": [first_id]}, ta)
+    check("marking again changes nothing", code == 200 and js.get("marked") == 0, (code, js))
+    code, js = call("POST", "/v1/account/notifications/read", {}, ta)
+    check("mark-read with neither ids nor all -> 400", code == 400, (code, js))
+    code, js = call("POST", "/v1/account/notifications/read", {"all": True}, ta)
+    check("mark all read", code == 200 and js.get("unread_count") == 0, (code, js))
+    if key_id:
+        call("DELETE", f"/v1/account/api-keys/{key_id}", token=ta)
+        code, ns = call("GET", "/v1/account/notifications?unread=true", token=ta)
+        check("revoking a key leaves a new unread API_KEY_REVOKED", code == 200 and [n["kind"] for n in ns["notifications"]] == ["API_KEY_REVOKED"], (code, [n.get("kind") for n in ns.get("notifications", [])]))
+
+    # --- RFQ listing: mine only
+    expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 600))
+    code, js = call("POST", "/v1/rfqs", {"client_rfq_id": f"smoke-rfq-{RUN}", "ticker": args.ticker, "side": "YES", "action": "BUY",
+                    "requested_count": 1, "expires_at": expires}, ta, f"smoke-rfq-{RUN}")
+    rfq = js.get("rfq") or js
+    rid = rfq.get("rfq_id", "")
+    check("create an RFQ", code == 200 and rid, (code, js))
+    if rid:
+        code, js = call("GET", "/v1/rfqs", token=ta)
+        check("my RFQs list includes it", code == 200 and any(r.get("rfq_id") == rid for r in js.get("rfqs", [])), (code, js))
+        code, js = call("GET", "/v1/rfqs?status=OPEN&role=creator", token=ta)
+        check("status and role filters", code == 200 and any(r.get("rfq_id") == rid for r in js.get("rfqs", [])), (code, js))
+        code, js = call("GET", "/v1/rfqs?status=CANCELLED", token=ta)
+        check("a status it does not have excludes it", code == 200 and not any(r.get("rfq_id") == rid for r in js.get("rfqs", [])), (code, js))
+        code, js = call("GET", "/v1/rfqs?role=any", token=tb)
+        check("another user does not see my RFQ (no public feed)", code == 200 and not any(r.get("rfq_id") == rid for r in js.get("rfqs", [])), (code, js))
+        code, js = call("GET", "/v1/rfqs?role=nobody", token=ta)
+        check("an unknown role -> 400", code == 400, (code, js))
+        code, js = call("GET", "/v1/rfqs?status=SIDEWAYS", token=ta)
+        check("an unknown status -> 400", code == 400, (code, js))
+        call("POST", f"/v1/rfqs/{rid}/cancel", {}, ta, f"smoke-rfq-c-{RUN}")
+        code, js = call("GET", "/v1/rfqs?status=CANCELLED", token=ta)
+        check("after cancelling it lists as CANCELLED", code == 200 and any(r.get("rfq_id") == rid for r in js.get("rfqs", [])), (code, js))
+
 
 def trigger_checks():
     """Futures trigger orders, end to end: validation, list/get/cancel, then a real fire.
@@ -283,6 +394,9 @@ def trigger_checks():
         call("POST", f"/v1/positions/{ft}/close", {}, tok, f"smoke-trg-tidy-{tag}-{RUN}")
         call("POST", "/v1/orders/cancel-all", {"ticker": ft}, tok, f"smoke-trg-tidyc-{tag}-{RUN}")
 
+
+if args.with_phase_d:
+    phase_d_checks()
 
 if args.with_triggers:
     trigger_checks()

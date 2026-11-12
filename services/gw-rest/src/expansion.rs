@@ -69,7 +69,7 @@ fn db_error(error: sqlx::Error) -> Response {
 
 /// Runs `work` once per (user, path, Idempotency-Key): replays a stored result, otherwise
 /// executes, stores and returns it.
-async fn idempotent<F, Fut>(state: &AppState, user_id: &str, path: &str, key: &str, body: &Value, work: F) -> Response
+pub(crate) async fn idempotent<F, Fut>(state: &AppState, user_id: &str, path: &str, key: &str, body: &Value, work: F) -> Response
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<(Value, StatusCode), Response>>,
