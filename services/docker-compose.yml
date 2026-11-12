@@ -51,6 +51,8 @@ services:
       POSTGRES_URL: postgres://sarvex:sarvex@postgres:5432/sarvex
       GRPC_PORT: 50051
       HTTP_PORT: 8080
+      ME_CORE_ADDR: http://me-core:50054
+      ME_CORE_TIMEOUT_MS: ${ME_CORE_TIMEOUT_MS:-3000}
       RUST_LOG: info
     depends_on:
       refdata-migrate:

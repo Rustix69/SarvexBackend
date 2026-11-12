@@ -18,3 +18,4 @@ tower-http.workspace = true
 sarvex-contracts = { path = "../crates/sarvex-contracts" }
 sarvex-db = { path = "../crates/sarvex-db" }
 sarvex-domain = { path = "../crates/sarvex-domain" }
+sarvex-me-client = { path = "../crates/sarvex-me-client" }

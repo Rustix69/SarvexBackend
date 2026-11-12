@@ -2115,6 +2115,7 @@ dependencies = [
  "sarvex-contracts",
  "sarvex-db",
  "sarvex-domain",
+ "sarvex-me-client",
  "serde_json",
  "sqlx",
  "tokio",
