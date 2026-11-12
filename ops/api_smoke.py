@@ -13,6 +13,8 @@ p = argparse.ArgumentParser()
 p.add_argument("--api", default="https://api.sarvaex.com")
 p.add_argument("--ticker", default="SX-FEDUB-26DEC-T4.00")
 p.add_argument("--user", default=None, help="default: a fresh u_apitest_<timestamp> each run")
+p.add_argument("--with-triggers", action="store_true", help="also test futures trigger orders (needs a gateway with them)")
+p.add_argument("--futures-ticker", default="SXF-FFUB-26DEC", help="liquid OPEN futures contract for --with-triggers")
 args = p.parse_args()
 RUN = str(int(time.time()))
 fails = []
@@ -157,6 +159,133 @@ if key:
     if key_id:
         code, js = call("DELETE", f"/v1/account/api-keys/{key_id}", token=token)
         check("revoke key", code in (200, 204), js)
+
+def trigger_checks():
+    """Futures trigger orders, end to end: validation, list/get/cancel, then a real fire.
+
+    Two throwaway users: A holds a long and a stop below the market; B sells into the bid so the
+    last trade price crosses A's stop. A's stop must fire into a real market order that closes A.
+    """
+    ft = args.futures_ticker
+
+    def new_user(tag):
+        u = f"u_apitest_{tag}_{RUN}"
+        _, js = call("POST", "/v1/auth/register", {"name": "API Smoke Test", "user_id": u,
+                     "email": f"{u}@example.com", "password": secrets.token_urlsafe(18)})
+        tok = js.get("token")
+        call("POST", "/v1/demo/deposits/credit", {"amount_usdc": 100, "note": "smoke"}, tok, f"smoke-fund-{tag}-{RUN}")
+        return tok
+
+    ta, tb = new_user("ta"), new_user("tb")
+    check("two futures traders registered", bool(ta and tb))
+    code, c = call("GET", f"/v1/markets/{ft}")
+    tick = c.get("tick_size") or 1
+    lo, hi = c.get("min_price_ticks"), c.get("max_price_ticks")
+    check(f"{ft} is an OPEN futures contract", code == 200 and c.get("kind") == 2 and c.get("state") == 3, (code, c.get("kind"), c.get("state")))
+
+    def futures_touch(tries=20):
+        bid = ask = None
+        for _ in range(tries):
+            _, book = call("GET", f"/v1/markets/{ft}/orderbook?depth=3")
+            ask = (book.get("asks") or [{}])[0].get("price_ticks")
+            bid = (book.get("bids") or [{}])[0].get("price_ticks")
+            if ask and bid:
+                break
+            time.sleep(1.5)
+        return bid, ask
+
+    def trig(i, typ, side, action, trigger, price=None, tok=None, **extra):
+        o = {"client_order_id": f"smoke-trg-{RUN}-{i}", "ticker": ft, "side": side, "action": action,
+             "order_type": typ, "trigger_price_ticks": trigger, "count": 1}
+        if price is not None:
+            o["price_ticks"] = price
+        o.update(extra)
+        return call("POST", "/v1/orders", o, tok or ta, f"smoke-trg-{RUN}-{i}")
+
+    bid, ask = futures_touch()
+    check("futures book has both sides", bool(bid and ask), (bid, ask))
+    if not (bid and ask):
+        return
+    mid = (bid + ask) // 2
+    far_low = max(lo or 1, mid - 40 * tick)
+
+    # Binary contracts refuse triggers.
+    code, js = call("POST", "/v1/orders", {"client_order_id": f"smoke-trg-bin-{RUN}", "ticker": args.ticker, "side": "YES",
+                    "action": "SELL", "order_type": "STOP_MARKET", "trigger_price_ticks": 10, "count": 1}, ta, f"smoke-trg-bin-{RUN}")
+    check("trigger on a binary contract -> TRIGGER_NOT_SUPPORTED", code == 400 and "TRIGGER_NOT_SUPPORTED" in json.dumps(js), (code, js))
+
+    # Validation: missing trigger price, a stop-limit with no limit price, a trigger already reached.
+    code, js = call("POST", "/v1/orders", {"client_order_id": f"smoke-trg-v1-{RUN}", "ticker": ft, "side": "LONG", "action": "SELL",
+                    "order_type": "STOP_MARKET", "count": 1}, ta, f"smoke-trg-v1-{RUN}")
+    check("trigger without trigger_price_ticks -> 400", code == 400, (code, js))
+    code, js = trig("v2", "STOP_LIMIT", "LONG", "SELL", far_low)
+    check("stop-limit without price_ticks -> 400", code == 400, (code, js))
+    code, js = trig("v3", "STOP_MARKET", "LONG", "SELL", hi)
+    check("stop already crossed (sell stop above the market) -> TRIGGER_ALREADY_CROSSED", code == 400 and "TRIGGER_ALREADY_CROSSED" in json.dumps(js), (code, js))
+
+    # A pending stop: shape, get, list, cancel, cancel again.
+    code, js = trig("p1", "STOP_MARKET", "LONG", "SELL", far_low)
+    o = js.get("order") or {}
+    tid = o.get("order_id", "")
+    check("place STOP_MARKET -> TRIGGER_PENDING", code == 200 and tid.startswith("trg_") and o.get("status") == "TRIGGER_PENDING"
+          and o.get("trigger_direction") == "LTE" and o.get("reduce_only") is True, js)
+    code, js = call("GET", f"/v1/orders/{tid}", token=ta)
+    check("get trigger by id", code == 200 and js.get("order_id") == tid, (code, js))
+    code, js = call("GET", "/v1/orders?status=TRIGGER_PENDING", token=ta)
+    check("list TRIGGER_PENDING includes it", code == 200 and any(x.get("order_id") == tid for x in js.get("orders", [])), (code, js))
+    code, js = call("POST", f"/v1/orders/{tid}/cancel", {}, ta, f"smoke-trg-c1-{RUN}")
+    check("cancel trigger", code == 200 and (js.get("order") or {}).get("status") == "TRIGGER_CANCELLED", (code, js))
+    code, js = call("POST", f"/v1/orders/{tid}/cancel", {}, ta, f"smoke-trg-c2-{RUN}")
+    check("cancel again -> ORDER_TERMINAL", code == 400 and js.get("reject_code") == "ORDER_TERMINAL", (code, js))
+    # Another user cannot see or cancel it.
+    code, js = call("GET", f"/v1/orders/{tid}", token=tb)
+    check("another user cannot read it -> 404", code == 404, (code, js))
+    # cancel-all sweeps pending triggers too.
+    code, js = trig("p2", "TAKE_PROFIT", "LONG", "SELL", min(hi, mid + 40 * tick))
+    tid2 = (js.get("order") or {}).get("order_id", "")
+    check("place TAKE_PROFIT -> GTE", code == 200 and (js.get("order") or {}).get("trigger_direction") == "GTE", (code, js))
+    code, js = call("POST", "/v1/orders/cancel-all", {"ticker": ft}, ta, f"smoke-trg-ca-{RUN}")
+    check("cancel-all cancels pending triggers", code == 200 and tid2 in js.get("cancelled", []), (code, js))
+
+    # The real thing. A goes long 1, parks a stop between the bid and the ask, B sells into the bid.
+    bid, ask = futures_touch()
+    if not (bid and ask and ask - bid >= 2 * tick):
+        print("SKIP  fire test: the futures spread is under two ticks, so no trigger price fits between bid and ask")
+        return
+    code, js = call("POST", "/v1/orders", {"client_order_id": f"smoke-trg-open-{RUN}", "ticker": ft, "side": "LONG", "action": "BUY",
+                    "order_type": "LIMIT", "price_ticks": ask, "count": 1, "tif": "IOC"}, ta, f"smoke-trg-open-{RUN}")
+    opened = bool(js.get("fills"))
+    check("A opens a 1-lot long", code == 200 and opened, (code, js))
+    if not opened:
+        return
+    bid, ask = futures_touch()
+    trigger = (bid + ask) // 2 if bid and ask else mid
+    code, js = trig("fire", "STOP_MARKET", "LONG", "SELL", trigger)
+    fid = (js.get("order") or {}).get("order_id", "")
+    check(f"A places a stop at {trigger} (bid {bid} / ask {ask})", code == 200 and fid.startswith("trg_"), (code, js))
+    # B sells into the bid: the trade prints at the bid, at or below A's stop.
+    bid, ask = futures_touch()
+    code, js = call("POST", "/v1/orders", {"client_order_id": f"smoke-trg-move-{RUN}", "ticker": ft, "side": "SHORT", "action": "BUY",
+                    "order_type": "LIMIT", "price_ticks": bid, "count": 1, "tif": "IOC"}, tb, f"smoke-trg-move-{RUN}")
+    check("B trades at the bid to move the price", code == 200 and bool(js.get("fills")), (code, js))
+    state = {}
+    for _ in range(40):
+        _, state = call("GET", f"/v1/orders/{fid}", token=ta)
+        if state.get("status") in ("TRIGGER_FIRED", "TRIGGER_REJECTED"):
+            break
+        time.sleep(0.5)
+    check("the stop FIRED", state.get("status") == "TRIGGER_FIRED" and bool(state.get("fired_order_id")), state)
+    if state.get("fired_order_id"):
+        _, fired = call("GET", f"/v1/orders/{state['fired_order_id']}", token=ta)
+        check("the fired order filled and closed the position", fired.get("status") in ("FILLED", "PARTIAL") and fired.get("reduce_only") is True, fired)
+    # Tidy up: close whatever is left on both accounts.
+    for tok, tag in ((ta, "a"), (tb, "b")):
+        call("POST", f"/v1/positions/{ft}/close", {}, tok, f"smoke-trg-tidy-{tag}-{RUN}")
+        call("POST", "/v1/orders/cancel-all", {"ticker": ft}, tok, f"smoke-trg-tidyc-{tag}-{RUN}")
+
+
+if args.with_triggers:
+    trigger_checks()
 
 print("\nRESULT:", "ALL PASSED" if not fails else "FAILED: " + ", ".join(fails))
 sys.exit(1 if fails else 0)
