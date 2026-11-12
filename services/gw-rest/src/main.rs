@@ -44,6 +44,7 @@ use tonic::{
     transport::{Channel, Endpoint},
     Code,
 };
+mod expansion;
 mod rate_limit;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use uuid::Uuid;
@@ -109,6 +110,9 @@ struct ApiKeyCreateRequest {
     name: String,
     scopes: Option<Vec<String>>,
     expires_at: Option<String>,
+    /// Optional trading caps (see sarvex_domain::guards::KeyLimits).
+    #[serde(default)]
+    limits: Option<Value>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 struct OrderInput {
@@ -298,6 +302,27 @@ async fn main() -> anyhow::Result<()> {
             post(accept_rfq_quote),
         )
         .route("/v1/demo/deposits/credit", post(demo_deposit))
+        // ---- API expansion (API_EXPANSION_PLAN.md, Phase A) ----
+        .route("/v1/time", get(expansion::get_time))
+        .route("/v1/exchange/status", get(expansion::get_exchange_status))
+        .route("/v1/exchange/schedule", get(expansion::get_exchange_schedule))
+        .route("/v1/fees", get(expansion::get_fees))
+        .route("/v1/account/fees", get(expansion::get_account_fees))
+        .route("/v1/account/incentives", get(expansion::list_account_incentives))
+        .route("/v1/account/settlements", get(expansion::list_account_settlements))
+        .route("/v1/account/cancel-after", get(expansion::get_cancel_after).post(expansion::set_cancel_after))
+        .route("/v1/account/api-keys/{key_id}/limits", axum::routing::patch(expansion::patch_api_key_limits))
+        .route("/v1/orders/batch", post(expansion::batch_orders))
+        .route("/v1/orders/cancel-batch", post(expansion::cancel_batch))
+        .route("/v1/orders/cancel-all", post(expansion::cancel_all))
+        .route("/v1/orders/{order_id}/amend", post(expansion::amend_order))
+        .route("/v1/positions/{ticker}/close", post(expansion::close_position))
+        .route("/v1/orderbooks", get(expansion::list_orderbooks))
+        .route("/v1/account/activity", get(expansion::list_account_activity))
+        .route("/v1/markets/stats", get(expansion::market_stats_many))
+        .route("/v1/markets/{ticker}/stats", get(expansion::market_stats_one))
+        .route("/v1/markets/{ticker}/trades", get(expansion::list_market_trades))
+        .route("/v1/markets/{ticker}/candles", get(expansion::list_candles))
         .route_layer(axum::middleware::from_fn(sarvex_runtime::metrics::http_metrics))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
@@ -857,17 +882,19 @@ async fn list_market_requests(State(state): State<AppState>, headers: HeaderMap)
 }
 
 async fn load_api_keys(auth: &Authenticator, pool: &PgPool) -> anyhow::Result<()> {
-    let rows = sqlx::query("SELECT k.key_hash, u.user_id, k.scopes, k.expires_at FROM auth.api_keys k JOIN auth.users u ON u.subject_id=k.subject_id WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now())")
+    let rows = sqlx::query("SELECT k.key_id::text AS key_id, k.limits::text AS limits, k.key_hash, u.user_id, k.scopes, k.expires_at FROM auth.api_keys k JOIN auth.users u ON u.subject_id=k.subject_id WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now())")
         .fetch_all(pool).await?;
     for row in rows {
         let expires_at = row
             .try_get::<Option<DateTime<Utc>>, _>("expires_at")?
             .map(|value| value.timestamp());
-        auth.register_api_key(
+        auth.register_api_key_with_limits(
             row.try_get("key_hash")?,
             row.try_get("user_id")?,
             row.try_get("scopes")?,
             expires_at,
+            row.try_get::<Option<String>, _>("key_id")?,
+            row.try_get::<Option<String>, _>("limits")?.unwrap_or_default(),
         );
     }
     Ok(())
@@ -936,6 +963,25 @@ async fn create_api_key(
         },
         None => None,
     };
+    // Trading caps for the new key. A restricted key may only mint keys at least as restricted.
+    let limits = match expansion::parse_limits_input(input.limits.as_ref()) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if principal.method == AuthMethod::ApiKey {
+        let parent = match key_context(&principal) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        if !limits.is_within(&parent.limits) {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "PERMISSION_DENIED",
+                "an api key cannot create a key with wider limits than its own",
+            );
+        }
+    }
+    let limits_json = if limits.is_unrestricted() { None } else { Some(limits.to_json()) };
     let (raw, prefix, hash) = generate_api_key();
     let row =
         match sqlx::query("SELECT subject_id FROM auth.users WHERE user_id=$1 AND status='ACTIVE'")
@@ -960,17 +1006,19 @@ async fn create_api_key(
             }
         };
     let subject_id: Uuid = row.get("subject_id");
-    let inserted = sqlx::query("INSERT INTO auth.api_keys (subject_id,key_prefix,key_hash,name,scopes,expires_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING key_id,created_at,expires_at")
-        .bind(subject_id).bind(&prefix).bind(&hash).bind(name).bind(&scopes).bind(expires_at).fetch_one(&state.pool).await;
+    let inserted = sqlx::query("INSERT INTO auth.api_keys (subject_id,key_prefix,key_hash,name,scopes,expires_at,limits) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb) RETURNING key_id,created_at,expires_at")
+        .bind(subject_id).bind(&prefix).bind(&hash).bind(name).bind(&scopes).bind(expires_at).bind(&limits_json).fetch_one(&state.pool).await;
     match inserted {
         Ok(row) => {
-            state.auth.register_api_key(
+            state.auth.register_api_key_with_limits(
                 hash,
                 user_id.clone(),
                 scopes.clone(),
                 expires_at.map(|value| value.timestamp()),
+                Some(row.get::<Uuid, _>("key_id").to_string()),
+                limits_json.clone().unwrap_or_default(),
             );
-            Json(json!({"key_id":row.get::<Uuid,_>("key_id"),"name":name,"key":raw,"key_prefix":prefix,"scopes":scopes,"created_at":row.get::<DateTime<Utc>,_>("created_at"),"expires_at":row.get::<Option<DateTime<Utc>>,_>("expires_at")})).into_response()
+            Json(json!({"limits":limits,"key_id":row.get::<Uuid,_>("key_id"),"name":name,"key":raw,"key_prefix":prefix,"scopes":scopes,"created_at":row.get::<DateTime<Utc>,_>("created_at"),"expires_at":row.get::<Option<DateTime<Utc>>,_>("expires_at")})).into_response()
         }
         Err(error) if is_unique_violation(&error) => error_response(
             StatusCode::CONFLICT,
@@ -1281,6 +1329,216 @@ async fn list_account_fills(
     }
 }
 
+/// Validates one order and sends it to the router. Shared by `POST /v1/orders`,
+/// `POST /v1/orders/batch`, amend-by-replace and close-position.
+pub(crate) async fn execute_order(
+    state: &AppState,
+    user_id: &str,
+    key: &KeyContext,
+    input: OrderInput,
+    idempotency_key: &str,
+) -> Result<(Value, StatusCode), Response> {
+    // Nothing new is accepted unless the exchange is OPEN (the router enforces this too).
+    expansion::exchange_gate(&state.pool, sarvex_domain::exchange::ExchangeOp::NewOrder).await?;
+    if input.client_order_id.len() > 128 {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "client_order_id must be 128 characters or fewer",
+        ));
+    }
+    if input.side.trim() != input.side || input.side != input.side.to_ascii_uppercase() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "side must use an uppercase enum value",
+        ));
+    }
+    if input.action.trim() != input.action || input.action != input.action.to_ascii_uppercase() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "action must use an uppercase enum value",
+        ));
+    }
+    let side = match side_value(&input.side) {
+        Some(value) => value,
+        None => return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "invalid side")),
+    };
+    let action = match action_value(&input.action) {
+        Some(value) => value,
+        None => {
+            return Err(error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "invalid action",
+            ))
+        }
+    };
+    let order_type = input
+        .order_type
+        .as_deref()
+        .or(input.type_alias.as_deref())
+        .unwrap_or("LIMIT");
+    if !matches!(order_type, "LIMIT" | "MARKET") {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "invalid order_type",
+        ));
+    }
+    let market = order_type == "MARKET";
+    if !input.tif.is_empty() && !matches!(input.tif.as_str(), "GTC" | "IOC" | "FOK") {
+        return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "invalid tif"));
+    }
+    if !input.stp.is_empty()
+        && !matches!(
+            input.stp.as_str(),
+            "UNSPECIFIED" | "TAKER_AT_CROSS" | "MAKER"
+        )
+    {
+        return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "invalid stp"));
+    }
+    let contract = match state
+        .refdata
+        .clone()
+        .get_contract(GetContractRequest {
+            ticker: input.ticker.clone(),
+        })
+        .await
+    {
+        Ok(contract) => contract.into_inner(),
+        Err(error) if error.code() == Code::NotFound => {
+            return Err(error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "unknown ticker",
+            ))
+        }
+        Err(error) => return Err(grpc_error(error)),
+    };
+    let side_is_binary = side == Side::Yes as i32 || side == Side::No as i32;
+    let side_is_futures = side == Side::Long as i32 || side == Side::Short as i32;
+    let valid_side = match ContractKind::try_from(contract.kind).ok() {
+        Some(ContractKind::Binary) => side_is_binary,
+        Some(ContractKind::Scalar) => side_is_futures,
+        _ => false,
+    };
+    if !valid_side {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "side does not match the contract kind",
+        ));
+    }
+    let price_ticks = if market {
+        let snapshot = match state.me.get_book_snapshot(input.ticker.clone(), 1).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Err(me_core_error(error)),
+        };
+        match market_protection_price(side, action, &contract, &snapshot) {
+            Ok(price) => price,
+            Err(reason) => {
+                return Err(error_response(StatusCode::BAD_REQUEST, "MARKET_NOT_AVAILABLE", &reason))
+            }
+        }
+    } else {
+        input.price_ticks
+    };
+    // CM-05: me-core books every order on one YES/LONG book, and risk sizes holds from the
+    // normalised order. NO becomes YES at the complement price and SHORT becomes LONG at the
+    // same price, with the action flipped. Market orders already carry a YES-book price.
+    let (side, action, price_ticks) = normalize_order_side(
+        side,
+        action,
+        price_ticks,
+        market,
+        contract.min_price_ticks,
+        contract.max_price_ticks,
+    );
+    let expires_at = match input.expires_at.as_deref() {
+        Some(value) => match parse_timestamp(value) {
+            Ok(value) => value,
+            Err(_) => {
+                return Err(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_ARGUMENT",
+                    "invalid expires_at",
+                ))
+            }
+        },
+        None => None,
+    };
+    if expires_at
+        .as_ref()
+        .and_then(|value| DateTime::<Utc>::from_timestamp(value.seconds, value.nanos as u32))
+        .is_some_and(|value| value <= Utc::now())
+    {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "expires_at must be in the future",
+        ));
+    }
+    // Per-key caps, first line of defence (the router re-checks as the authority).
+    if !key.limits.is_unrestricted() {
+        let is_binary = ContractKind::try_from(contract.kind).ok() == Some(ContractKind::Binary);
+        let risk_ticks = if is_binary && action != Action::Buy as i32 {
+            contract.max_price_ticks - price_ticks + contract.min_price_ticks
+        } else {
+            price_ticks
+        };
+        let notional = sarvex_domain::fees::trade_notional_micro(is_binary, risk_ticks, input.count, contract.tick_value_micro);
+        let used = expansion::key_daily_notional(&state.pool, &key.key_id).await;
+        if let Err(violation) = sarvex_domain::guards::check_order(
+            &key.limits,
+            &sarvex_domain::guards::OrderContext {
+                ticker: &input.ticker,
+                event_ticker: &contract.event_ticker,
+                count: input.count,
+                notional_micro_usdc: notional,
+                daily_notional_used_micro_usdc: used,
+            },
+        ) {
+            return Err(expansion::key_limit_response(&violation));
+        }
+    }
+    let mut client = state.orders.clone();
+    let (value, response_status) = match rpc(client.submit_order(SubmitOrderRequest {
+        user_id: user_id.to_owned(),
+        client_order_id: input.client_order_id,
+        ticker: input.ticker,
+        side,
+        action,
+        price_ticks,
+        count: input.count,
+        tif: if market {
+            TimeInForce::Ioc as i32
+        } else {
+            tif_value(&input.tif)
+        },
+        post_only: input.post_only && !market,
+        reduce_only: input.reduce_only,
+        stp: stp_value(&input.stp),
+        expires_at,
+        idempotency_key: idempotency_key.to_owned(),
+        api_key_id: key.key_id.clone(),
+        key_limits_json: key.limits_json.clone(),
+    }))
+    .await
+    {
+        Ok(response) => {
+            let status = order_rejection_status(&response.reject_code);
+            (
+                json!({"order":response.order.as_ref().map(order_json),"fills":response.fills.iter().map(fill_json).collect::<Vec<_>>(),"reject_code":response.reject_code,"reject_reason":response.reject_reason}),
+                status,
+            )
+        }
+        Err(error) => return Err(grpc_error(error)),
+    };
+    Ok((value, response_status))
+}
+
 async fn submit_order(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1297,7 +1555,7 @@ async fn submit_order(
             return error_response(status, "INVALID_ARGUMENT", "invalid JSON request body");
         }
     };
-    let user_id = match authenticated_user_with_scope(&headers, &state.auth, "trading:write") {
+    let (user_id, key) = match authenticated_trader(&headers, &state.auth) {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -1322,176 +1580,9 @@ async fn submit_order(
         return response;
     }
     let outcome = async {
-    if input.client_order_id.len() > 128 {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ARGUMENT",
-            "client_order_id must be 128 characters or fewer",
-        );
-    }
-    if input.side.trim() != input.side || input.side != input.side.to_ascii_uppercase() {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ARGUMENT",
-            "side must use an uppercase enum value",
-        );
-    }
-    if input.action.trim() != input.action || input.action != input.action.to_ascii_uppercase() {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ARGUMENT",
-            "action must use an uppercase enum value",
-        );
-    }
-    let side = match side_value(&input.side) {
-        Some(value) => value,
-        None => return error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "invalid side"),
-    };
-    let action = match action_value(&input.action) {
-        Some(value) => value,
-        None => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "INVALID_ARGUMENT",
-                "invalid action",
-            )
-        }
-    };
-    let order_type = input
-        .order_type
-        .as_deref()
-        .or(input.type_alias.as_deref())
-        .unwrap_or("LIMIT");
-    if !matches!(order_type, "LIMIT" | "MARKET") {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ARGUMENT",
-            "invalid order_type",
-        );
-    }
-    let market = order_type == "MARKET";
-    if !input.tif.is_empty() && !matches!(input.tif.as_str(), "GTC" | "IOC" | "FOK") {
-        return error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "invalid tif");
-    }
-    if !input.stp.is_empty()
-        && !matches!(
-            input.stp.as_str(),
-            "UNSPECIFIED" | "TAKER_AT_CROSS" | "MAKER"
-        )
-    {
-        return error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "invalid stp");
-    }
-    let contract = match state
-        .refdata
-        .clone()
-        .get_contract(GetContractRequest {
-            ticker: input.ticker.clone(),
-        })
-        .await
-    {
-        Ok(contract) => contract.into_inner(),
-        Err(error) if error.code() == Code::NotFound => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "INVALID_ARGUMENT",
-                "unknown ticker",
-            )
-        }
-        Err(error) => return grpc_error(error),
-    };
-    let side_is_binary = side == Side::Yes as i32 || side == Side::No as i32;
-    let side_is_futures = side == Side::Long as i32 || side == Side::Short as i32;
-    let valid_side = match ContractKind::try_from(contract.kind).ok() {
-        Some(ContractKind::Binary) => side_is_binary,
-        Some(ContractKind::Scalar) => side_is_futures,
-        _ => false,
-    };
-    if !valid_side {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ARGUMENT",
-            "side does not match the contract kind",
-        );
-    }
-    let price_ticks = if market {
-        let snapshot = match state.me.get_book_snapshot(input.ticker.clone(), 1).await {
-            Ok(snapshot) => snapshot,
-            Err(error) => return me_core_error(error),
-        };
-        match market_protection_price(side, action, &contract, &snapshot) {
-            Ok(price) => price,
-            Err(reason) => {
-                return error_response(StatusCode::BAD_REQUEST, "MARKET_NOT_AVAILABLE", &reason)
-            }
-        }
-    } else {
-        input.price_ticks
-    };
-    // CM-05: me-core books every order on one YES/LONG book, and risk sizes holds from the
-    // normalised order. NO becomes YES at the complement price and SHORT becomes LONG at the
-    // same price, with the action flipped. Market orders already carry a YES-book price.
-    let (side, action, price_ticks) = normalize_order_side(
-        side,
-        action,
-        price_ticks,
-        market,
-        contract.min_price_ticks,
-        contract.max_price_ticks,
-    );
-    let expires_at = match input.expires_at.as_deref() {
-        Some(value) => match parse_timestamp(value) {
-            Ok(value) => value,
-            Err(_) => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "INVALID_ARGUMENT",
-                    "invalid expires_at",
-                )
-            }
-        },
-        None => None,
-    };
-    if expires_at
-        .as_ref()
-        .and_then(|value| DateTime::<Utc>::from_timestamp(value.seconds, value.nanos as u32))
-        .is_some_and(|value| value <= Utc::now())
-    {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ARGUMENT",
-            "expires_at must be in the future",
-        );
-    }
-    let mut client = state.orders;
-    let (value, response_status) = match rpc(client.submit_order(SubmitOrderRequest {
-        user_id: user_id.clone(),
-        client_order_id: input.client_order_id,
-        ticker: input.ticker,
-        side,
-        action,
-        price_ticks,
-        count: input.count,
-        tif: if market {
-            TimeInForce::Ioc as i32
-        } else {
-            tif_value(&input.tif)
-        },
-        post_only: input.post_only && !market,
-        reduce_only: input.reduce_only,
-        stp: stp_value(&input.stp),
-        expires_at,
-        idempotency_key: idempotency_key.clone(),
-    }))
-    .await
-    {
-        Ok(response) => {
-            let status = order_rejection_status(&response.reject_code);
-            (
-                json!({"order":response.order.as_ref().map(order_json),"fills":response.fills.iter().map(fill_json).collect::<Vec<_>>(),"reject_code":response.reject_code,"reject_reason":response.reject_reason}),
-                status,
-            )
-        }
-        Err(error) => return grpc_error(error),
+    let (value, response_status) = match execute_order(&state, &user_id, &key, input, &idempotency_key).await {
+        Ok(result) => result,
+        Err(response) => return response,
     };
     if let Err(response) = store_idempotency(
         &state.pool,
@@ -1585,6 +1676,9 @@ async fn cancel_order(
         Ok(value) => value,
         Err(response) => return response,
     };
+    if let Err(response) = expansion::exchange_gate(&state.pool, sarvex_domain::exchange::ExchangeOp::Cancel).await {
+        return response;
+    }
     let request_path = format!("/v1/orders/{order_id}/cancel");
     let request_body = json!({"order_id": order_id});
     if let Some(response) = match replay_idempotency(
@@ -2383,12 +2477,59 @@ fn authenticated_user(headers: &HeaderMap, auth: &Authenticator) -> Result<Strin
     authenticated_principal(headers, auth).map(|principal| principal.user_id)
 }
 
+/// The caps of the API key a request was made with (unrestricted for Bearer sessions).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct KeyContext {
+    pub key_id: String,
+    pub limits_json: String,
+    pub limits: sarvex_domain::guards::KeyLimits,
+}
+
+/// Parses the key's caps; a key whose stored caps cannot be read is refused (fail closed).
+pub(crate) fn key_context(principal: &sarvex_auth::Principal) -> Result<KeyContext, Response> {
+    let limits = sarvex_domain::guards::KeyLimits::from_json(&principal.limits_json).map_err(|_| {
+        error_response(StatusCode::FORBIDDEN, "KEY_LIMIT_EXCEEDED", "this API key's limits are unreadable; recreate the key")
+    })?;
+    Ok(KeyContext {
+        key_id: principal.key_id.clone().unwrap_or_default(),
+        limits_json: if limits.is_unrestricted() { String::new() } else { limits.to_json() },
+        limits,
+    })
+}
+
+/// Authenticates a caller allowed to trade (`trading:write`) and returns their key caps.
+pub(crate) fn authenticated_trader(
+    headers: &HeaderMap,
+    auth: &Authenticator,
+) -> Result<(String, KeyContext), Response> {
+    let principal = authenticated_principal(headers, auth)?;
+    if !principal.scopes.iter().any(|scope| scope == "*" || scope == "trading:write") {
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            "PERMISSION_DENIED",
+            "credential does not have the required scope",
+        ));
+    }
+    let key = key_context(&principal)?;
+    if let Err(violation) = sarvex_domain::guards::check_mutation(&key.limits) {
+        return Err(expansion::key_limit_response(&violation));
+    }
+    Ok((principal.user_id, key))
+}
+
 fn authenticated_user_with_scope(
     headers: &HeaderMap,
     auth: &Authenticator,
     required_scope: &str,
 ) -> Result<String, Response> {
     let principal = authenticated_principal(headers, auth)?;
+    if required_scope == "trading:write" {
+        // Read-only keys may not mutate anything, whatever their scopes say.
+        let key = key_context(&principal)?;
+        if let Err(violation) = sarvex_domain::guards::check_mutation(&key.limits) {
+            return Err(expansion::key_limit_response(&violation));
+        }
+    }
     if principal
         .scopes
         .iter()
@@ -2414,14 +2555,24 @@ fn authenticated_principal(
     let api_key = headers
         .get("x-api-key")
         .and_then(|value| value.to_str().ok());
-    auth.verify_request(authorization, api_key)
+    let principal = auth.verify_request(authorization, api_key)
         .map_err(|_error| {
             error_response(
                 StatusCode::UNAUTHORIZED,
                 "UNAUTHENTICATED",
                 "invalid or missing credentials",
             )
-        })
+        })?;
+    // IP allow-list of the key, when it has one. The client address is taken from the proxy
+    // headers the edge sets; a key with an allow-list is refused when no address is known.
+    if !principal.limits_json.is_empty() {
+        if let Ok(limits) = sarvex_domain::guards::KeyLimits::from_json(&principal.limits_json) {
+            if let Err(violation) = sarvex_domain::guards::check_ip(&limits, expansion::client_ip(headers).as_deref()) {
+                return Err(expansion::key_limit_response(&violation));
+            }
+        }
+    }
+    Ok(principal)
 }
 
 fn required_header(headers: &HeaderMap, name: &str) -> Result<String, Response> {
@@ -3043,6 +3194,14 @@ fn prost_value_json(value: &prost_types::Value) -> Value {
     }
 }
 fn grpc_error(error: tonic::Status) -> Response {
+    // The router refusing because of the exchange mode: `Unavailable("<CODE>: <message>")`.
+    if error.code() == Code::Unavailable {
+        if let Some((code, message)) = error.message().split_once(": ") {
+            if code.starts_with("EXCHANGE_") {
+                return error_response(StatusCode::SERVICE_UNAVAILABLE, code, message);
+            }
+        }
+    }
     let status = match error.code() {
         Code::InvalidArgument => StatusCode::BAD_REQUEST,
         Code::Unauthenticated => StatusCode::UNAUTHORIZED,

@@ -179,6 +179,247 @@
       }
     },
     {
+      "key": "subscribe_orders",
+      "name": "orders",
+      "title": "Subscribe own orders",
+      "summary": "Subscribe to updates of your own orders (authenticated)",
+      "description": "Requires authentication. The server sends an `order_update` whenever one of your orders is accepted, fills (partly or fully), is cancelled, expires or is rejected — whichever path changed it. `ticker` is optional; omit it (or send \"*\") for every market.\n",
+      "direction": "send",
+      "private": true,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "subscribe",
+            "unsubscribe"
+          ],
+          "description": "",
+          "required": true
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "orders"
+          ],
+          "description": "Own order updates",
+          "required": true
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "Optional contract ticker; omit for all markets",
+          "required": false
+        }
+      ],
+      "example": {
+        "op": "subscribe",
+        "channel": "orders"
+      }
+    },
+    {
+      "key": "subscribe_ticker",
+      "name": "ticker",
+      "title": "Subscribe ticker",
+      "summary": "Last price and rolling 24h statistics on every trade",
+      "description": "For one ticker the server first sends the current statistics, then a `ticker` frame on every trade. Send ticker \"*\" (or omit it) to follow every market; in that mode there is no initial frame. Statistics are indicative; `GET /v1/markets/{ticker}/stats` is authoritative.\n",
+      "direction": "send",
+      "private": false,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "subscribe",
+            "unsubscribe"
+          ],
+          "description": "",
+          "required": true
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "ticker"
+          ],
+          "description": "Ticker statistics channel",
+          "required": true
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "Contract ticker, or \"*\" for all markets",
+          "required": false
+        }
+      ],
+      "example": {
+        "op": "subscribe",
+        "channel": "ticker",
+        "ticker": "SX-FEDDEC-26OCT-H25"
+      }
+    },
+    {
+      "key": "subscribe_candles",
+      "name": "candles",
+      "title": "Subscribe candles",
+      "summary": "The live OHLCV candle for one market and interval",
+      "description": "The server sends the current candle (if the bucket has trades), then an updated `candle` after every trade. When a trade opens a new bucket the finished candle is sent once more with `closed: true`.\n",
+      "direction": "send",
+      "private": false,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "subscribe",
+            "unsubscribe"
+          ],
+          "description": "",
+          "required": true
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "candles"
+          ],
+          "description": "Candle channel",
+          "required": true
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "Contract ticker",
+          "required": true
+        },
+        {
+          "name": "interval",
+          "type": "string",
+          "enum": [
+            "1m",
+            "5m",
+            "15m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "description": "Candle interval (default 1m)",
+          "required": false
+        }
+      ],
+      "example": {
+        "op": "subscribe",
+        "channel": "candles",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "interval": "1m"
+      }
+    },
+    {
+      "key": "subscribe_lifecycle",
+      "name": "lifecycle",
+      "title": "Subscribe market lifecycle",
+      "summary": "Contract state changes (opened, closed, settled, halted)",
+      "description": "The server sends `market_lifecycle` whenever a contract changes state. `ticker` is optional; omit it (or send \"*\") for every market.\n",
+      "direction": "send",
+      "private": false,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "subscribe",
+            "unsubscribe"
+          ],
+          "description": "",
+          "required": true
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "lifecycle"
+          ],
+          "description": "Market lifecycle channel",
+          "required": true
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "Optional contract ticker; omit for all markets",
+          "required": false
+        }
+      ],
+      "example": {
+        "op": "subscribe",
+        "channel": "lifecycle"
+      }
+    },
+    {
+      "key": "subscribe_exchange",
+      "name": "exchange",
+      "title": "Subscribe exchange status",
+      "summary": "The exchange-wide trading mode (OPEN, CANCEL_ONLY, CLOSED) and maintenance windows",
+      "description": "The server sends the mode in force immediately, then an `exchange_status` frame every time it changes, including when a maintenance window starts or ends on its own.\n",
+      "direction": "send",
+      "private": false,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "subscribe",
+            "unsubscribe"
+          ],
+          "description": "",
+          "required": true
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "exchange"
+          ],
+          "description": "Exchange status channel",
+          "required": true
+        }
+      ],
+      "example": {
+        "op": "subscribe",
+        "channel": "exchange"
+      }
+    },
+    {
+      "key": "cancel_on_disconnect",
+      "name": "cancel_on_disconnect",
+      "title": "Cancel on disconnect",
+      "summary": "Cancel all your working orders if this connection drops (authenticated)",
+      "description": "Requires authentication. While armed, this connection closing for any reason (network loss, crash, or a normal close) cancels every working order of the user on every market. Send `enabled: false` before closing on purpose. The cancelling is done by the order router, so it happens even if the gateway is restarting.\n",
+      "direction": "send",
+      "private": true,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "cancel_on_disconnect"
+          ],
+          "description": "",
+          "required": true
+        },
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "description": "true to arm (default)",
+          "required": false
+        }
+      ],
+      "example": {
+        "op": "cancel_on_disconnect",
+        "enabled": true
+      }
+    },
+    {
       "key": "connected",
       "name": "connected",
       "title": "Connected",
@@ -739,6 +980,532 @@
       }
     },
     {
+      "key": "order_update",
+      "name": "order_update",
+      "title": "Order update",
+      "summary": "One of your orders changed",
+      "description": "",
+      "direction": "receive",
+      "private": true,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "order_update"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "order_id",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "client_order_id",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "OPEN",
+            "PARTIAL",
+            "FILLED",
+            "CANCELLED",
+            "REJECTED",
+            "EXPIRED"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "previous_status",
+          "type": "string",
+          "description": "Status before this change; null for a new order",
+          "required": false
+        },
+        {
+          "name": "price_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "count",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "filled_count",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "remaining_count",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "cancelled_count",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "expired_count",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "avg_fill_price_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "reject_code",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "updated_at",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "order_update",
+        "order_id": "ord_123",
+        "client_order_id": "my-1",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "status": "PARTIAL",
+        "previous_status": "OPEN",
+        "price_ticks": 51,
+        "count": 10,
+        "filled_count": 4,
+        "remaining_count": 6,
+        "cancelled_count": 0,
+        "expired_count": 0,
+        "avg_fill_price_ticks": 51,
+        "reject_code": "",
+        "updated_at": "2026-11-10T09:10:00.000Z"
+      }
+    },
+    {
+      "key": "ticker",
+      "name": "ticker",
+      "title": "Ticker",
+      "summary": "Last price and rolling 24h statistics",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "ticker"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "last_price_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "last_count",
+          "type": "integer",
+          "description": "Size of the trade that produced this frame; null on the initial frame",
+          "required": false
+        },
+        {
+          "name": "price_change_24h_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "volume_24h",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "trades_24h",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "high_24h_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "low_24h_ticks",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "global_seq",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ts",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "ticker",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "last_price_ticks": 51,
+        "last_count": 3,
+        "price_change_24h_ticks": 2,
+        "volume_24h": 420,
+        "trades_24h": 37,
+        "high_24h_ticks": 53,
+        "low_24h_ticks": 48,
+        "global_seq": 8202,
+        "ts": "2026-11-10T09:10:00.000Z"
+      }
+    },
+    {
+      "key": "candle",
+      "name": "candle",
+      "title": "Candle",
+      "summary": "Live OHLCV candle; closed true when the bucket has finished",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "candle"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "interval",
+          "type": "string",
+          "enum": [
+            "1m",
+            "5m",
+            "15m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ts",
+          "type": "string",
+          "format": "date-time",
+          "description": "Start of the bucket",
+          "required": false
+        },
+        {
+          "name": "open",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "high",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "low",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "close",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "volume",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "trades",
+          "type": "integer",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "closed",
+          "type": "boolean",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "candle",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "interval": "1m",
+        "ts": "2026-11-10T09:10:00Z",
+        "open": 51,
+        "high": 53,
+        "low": 51,
+        "close": 52,
+        "volume": 18,
+        "trades": 4,
+        "closed": false
+      }
+    },
+    {
+      "key": "market_lifecycle",
+      "name": "market_lifecycle",
+      "title": "Market lifecycle",
+      "summary": "A contract changed state",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "market_lifecycle"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "event_ticker",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "old_state",
+          "type": "string",
+          "description": "Previous state; null for a newly listed contract",
+          "required": false
+        },
+        {
+          "name": "new_state",
+          "type": "string",
+          "enum": [
+            "DRAFT",
+            "LISTED",
+            "OPEN",
+            "HALTED",
+            "CLOSED",
+            "RESOLVING",
+            "SETTLED",
+            "CANCELLED"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "close_at",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ts",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "market_lifecycle",
+        "ticker": "SX-FEDDEC-26OCT-H25",
+        "event_ticker": "XEV-STD-ECO-01",
+        "old_state": "OPEN",
+        "new_state": "CLOSED",
+        "close_at": "2026-10-28T18:00:00Z",
+        "ts": "2026-10-28T18:00:01.000Z"
+      }
+    },
+    {
+      "key": "exchange_status",
+      "name": "exchange_status",
+      "title": "Exchange status",
+      "summary": "The exchange-wide trading mode changed (or the current one, on subscribe)",
+      "description": "",
+      "direction": "receive",
+      "private": false,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "exchange_status"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "mode",
+          "type": "string",
+          "enum": [
+            "OPEN",
+            "CANCEL_ONLY",
+            "CLOSED"
+          ],
+          "description": "The mode in force now",
+          "required": false
+        },
+        {
+          "name": "configured_mode",
+          "type": "string",
+          "enum": [
+            "OPEN",
+            "CANCEL_ONLY",
+            "CLOSED"
+          ],
+          "description": "The mode outside any maintenance window",
+          "required": false
+        },
+        {
+          "name": "trading_active",
+          "type": "boolean",
+          "description": "True only when mode is OPEN",
+          "required": false
+        },
+        {
+          "name": "in_maintenance",
+          "type": "boolean",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "description": "Operator message",
+          "required": false
+        },
+        {
+          "name": "maintenance_starts_at",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "maintenance_ends_at",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "ts",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "exchange_status",
+        "mode": "CANCEL_ONLY",
+        "configured_mode": "CANCEL_ONLY",
+        "trading_active": false,
+        "in_maintenance": false,
+        "message": "matching engine upgrade",
+        "maintenance_starts_at": null,
+        "maintenance_ends_at": null,
+        "ts": "2026-11-10T02:38:06.569Z"
+      }
+    },
+    {
+      "key": "cancel_on_disconnect_ack",
+      "name": "cancel_on_disconnect",
+      "title": "Cancel on disconnect set",
+      "summary": "Confirms whether cancel-on-disconnect is armed for this connection",
+      "description": "",
+      "direction": "receive",
+      "private": true,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "cancel_on_disconnect"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "cancel_on_disconnect",
+        "enabled": true
+      }
+    },
+    {
       "key": "error",
       "name": "error",
       "title": "Error",
@@ -765,10 +1532,12 @@
             "CHANNEL_REQUIRED",
             "TICKER_REQUIRED",
             "UNKNOWN_CHANNEL",
+            "INVALID_INTERVAL",
             "UNAUTHENTICATED",
             "NOT_SUBSCRIBED",
             "SUBSCRIPTION_LIMIT",
             "SUBSCRIBE_FAILED",
+            "EVENTS_DROPPED",
             "NATS_UNAVAILABLE"
           ],
           "description": "",

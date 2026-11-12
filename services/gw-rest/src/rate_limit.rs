@@ -23,6 +23,27 @@ use std::{
 const WINDOW_SECS: u64 = 60;
 const PRUNE_AT: usize = 50_000;
 
+/// Handle a write route can use to charge extra units for the same caller, placed in the
+/// request extensions by the middleware. Absent for callers the limiter exempts.
+#[derive(Clone)]
+pub struct RateCharge {
+    limiter: Arc<RateLimiter>,
+    key: String,
+    limit: u32,
+}
+
+impl RateCharge {
+    /// Charges `units` more (a batch already paid 1 as a request). `Err(retry_after_secs)` when
+    /// the caller's window cannot take them; nothing is consumed in that case.
+    pub fn extra(&self, units: u32) -> Result<(), u64> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        match self.limiter.try_charge(&self.key, self.limit, now, units) {
+            None => Ok(()),
+            Some(retry) => Err(retry),
+        }
+    }
+}
+
 pub struct RateLimiter {
     read_limit: u32,
     write_limit: u32,
@@ -39,6 +60,26 @@ impl RateLimiter {
             write_limit: get("RATE_LIMIT_WRITE_PER_MIN", 240),
             windows: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Charges `units` more against a key without consuming anything when they do not fit.
+    /// Used by batch routes so that a batch of N orders costs N, not 1. Returns
+    /// `Some(retry_after_secs)` when the batch must be rejected.
+    pub fn try_charge(&self, key: &str, limit: u32, now: u64, units: u32) -> Option<u64> {
+        if units == 0 || limit == 0 {
+            return None;
+        }
+        let window = now / WINDOW_SECS;
+        let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(key.to_owned()).or_insert((window, 0));
+        if entry.0 != window {
+            *entry = (window, 0);
+        }
+        if entry.1.saturating_add(units) > limit {
+            return Some(WINDOW_SECS - (now % WINDOW_SECS));
+        }
+        entry.1 += units;
+        None
     }
 
     /// Returns Some(retry_after_secs) when the request must be rejected.
@@ -90,7 +131,7 @@ fn client_key(headers: &HeaderMap, peer: IpAddr) -> Option<String> {
 pub async fn middleware(
     State(limiter): State<Arc<RateLimiter>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let path = request.uri().path();
@@ -112,8 +153,13 @@ pub async fn middleware(
         (format!("r:{key}"), limiter.read_limit)
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    match limiter.check(key, limit, now) {
-        None => next.run(request).await,
+    match limiter.check(key.clone(), limit, now) {
+        None => {
+            if write {
+                request.extensions_mut().insert(RateCharge { limiter: limiter.clone(), key, limit });
+            }
+            next.run(request).await
+        }
         Some(retry) => (
             StatusCode::TOO_MANY_REQUESTS,
             [(header::RETRY_AFTER, retry.to_string())],
@@ -126,6 +172,30 @@ pub async fn middleware(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_is_charged_per_order_and_all_or_nothing() {
+        let limiter = RateLimiter { read_limit: 1200, write_limit: 240, windows: Mutex::new(HashMap::new()) };
+        let now = 1_000_000;
+        // The request itself costs 1 (the middleware), then 19 more for a batch of 20.
+        assert!(limiter.check("w:k".into(), 240, now).is_none());
+        assert!(limiter.try_charge("w:k", 240, now, 19).is_none());
+        // Eleven more batches of 20 fit (240 in total)...
+        for _ in 0..11 {
+            assert!(limiter.check("w:k".into(), 240, now).is_none());
+            assert!(limiter.try_charge("w:k", 240, now, 19).is_none());
+        }
+        // ...and the thirteenth does not. Twelve batches a minute, not 240.
+        assert!(limiter.check("w:k".into(), 240, now).is_some());
+        // A batch that does not fit consumes nothing, so a smaller one still can.
+        let small = RateLimiter { read_limit: 1200, write_limit: 10, windows: Mutex::new(HashMap::new()) };
+        assert!(small.check("w:a".into(), 10, now).is_none());
+        assert!(small.try_charge("w:a", 10, now, 19).is_some(), "20 orders do not fit in a limit of 10");
+        assert!(small.try_charge("w:a", 10, now, 4).is_none(), "but 5 do, because the refused batch cost nothing");
+        // A new minute starts clean.
+        assert!(small.try_charge("w:a", 10, now + 60, 9).is_none());
+        assert!(small.try_charge("w:a", 10, now, 0).is_none());
+    }
 
     fn limiter(limit: u32) -> RateLimiter {
         RateLimiter { read_limit: limit, write_limit: limit, windows: Mutex::new(HashMap::new()) }

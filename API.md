@@ -934,6 +934,218 @@ Authorization: Bearer <token>
 
 Response `200` is one position object with the fields shown above.
 
+## API expansion (Phase A)
+
+Additive endpoints; nothing above changes. Design and roadmap: `API_EXPANSION_PLAN.md`.
+
+### Exchange metadata
+
+| Route | Auth | Returns |
+|---|---|---|
+| `GET /v1/time` | none | `{server_time, epoch_ms}` |
+| `GET /v1/exchange/status` | none | `{mode, configured_mode, exchange_active, trading_active, new_orders_allowed, cancels_allowed, in_maintenance, message, maintenance_starts_at, maintenance_ends_at, updated_at, protocol_version, server_time}` |
+| `GET /v1/exchange/schedule` | none | `{trading_hours, status, contracts_closing_next_7d:[{ticker, event_ticker, close_at, expected_resolution_at}]}` |
+| `GET /v1/fees` | none | `{taker_fee_bps, maker_fee_bps, maker_incentive_bps, fee_basis, rounding, example}` |
+| `GET /v1/account/fees` | `account:read` | 30-day maker/taker contracts and fees paid, plus the schedule |
+
+Fees are defined in one place, `services/crates/sarvex-domain/src/fees.rs`. Takers pay
+`TAKER_FEE_BPS` (0 at launch), makers pay nothing and earn `MAKER_INCENTIVE_BPS`.
+
+The fee is charged on the price of the side you trade: buying YES at 51¢ is charged on 51¢
+per contract, buying NO at 49¢ on 49¢, selling YES you hold at 55¢ on 55¢, selling NO you
+hold at 45¢ on 45¢. Futures are charged on `price × tick value × count`. The fee on a fill
+is final once the fill is posted, a moment after it trades.
+
+When an order is placed, the worst-case taker fee is reserved in its hold alongside the
+opening cost; on a fill the fee is taken from that hold (or from cash when the order has no
+hold, e.g. a closing order) and credited to `REVENUE:TRADING_FEES`; any unused reserve is
+released with the rest of the hold. Every fill leg is recorded in `orders.fill_fees`,
+including a fee of 0, so the fee history is complete even while trading is free.
+
+### Maker incentives
+
+Makers earn `MAKER_INCENTIVE_BPS` of the notional they provided, paid once per UTC day
+after the day is over. `GET /v1/account/incentives?limit=` (`account:read`) returns
+`{maker_incentive_bps, total_paid_micro_usdc, incentives:[{date, maker_notional_micro_usdc,
+maker_fills, incentive_bps, incentive_micro_usdc, paid_at}]}`, newest first, including days
+where the incentive was 0. The credit appears in `GET /v1/account/activity` as a `cash` item
+with `reason_code: MAKER_INCENTIVE`. Trades against yourself earn nothing.
+
+Operators pay a day with
+`order-router pay-maker-incentives [YYYY-MM-DD|yesterday] [--apply] [--force]` (dry run
+without `--apply`), or set `MAKER_INCENTIVE_AUTOPAY=true` on `order-router` to pay yesterday
+automatically.
+
+### Exchange mode
+
+The exchange is always in one of three modes, enforced by the gateway and again by the order
+router:
+
+| `mode` | New orders, amends, batch, close position | Cancels | Reads |
+|---|---|---|---|
+| `OPEN` | yes | yes | yes |
+| `CANCEL_ONLY` | no — `503 EXCHANGE_CANCEL_ONLY` | yes | yes |
+| `CLOSED` | no — `503 EXCHANGE_CLOSED` | no — `503 EXCHANGE_CLOSED` | yes |
+
+A refusal looks like this, with `Retry-After` when a maintenance window says when trading
+resumes:
+
+```json
+{ "error": { "code": "EXCHANGE_CANCEL_ONLY", "message": "the exchange is in cancel-only mode; new orders are not accepted, cancels are (matching engine upgrade)", "mode": "CANCEL_ONLY", "maintenance_ends_at": null } }
+```
+
+Orders expiring and the dead man's switch keep working in every mode. Resting orders are
+not removed by a mode change. Subscribe to the `exchange` WebSocket channel to be told the
+moment the mode changes.
+
+Operators change the mode on any host that runs `order-router` (running routers pick it up
+within a second):
+
+```text
+order-router exchange-mode show
+order-router exchange-mode cancel-only --message "matching engine upgrade" --by ops
+order-router exchange-mode closed
+order-router exchange-mode open
+order-router exchange-mode maintenance --from 2026-11-15T02:00:00Z --to 2026-11-15T03:00:00Z --during cancel-only --message "weekly maintenance"
+order-router exchange-mode clear-maintenance
+```
+
+A maintenance window switches to its mode at `--from` and back at `--to` by itself.
+
+### Market history
+
+| Route | Query | Returns |
+|---|---|---|
+| `GET /v1/markets/{ticker}/trades` | `from_ts`, `to_ts` (RFC 3339 or unix seconds), `limit` ≤ 1000 | newest first: `{trade_id, global_seq, contract_seq, price_ticks, count, aggressor_side, ts}` |
+| `GET /v1/markets/{ticker}/candles` | `interval` = `1m\|5m\|15m\|1h\|4h\|1d` (default `1h`), `from`, `to`, `limit` ≤ 1000 | oldest first: `{ts, open, high, low, close, volume, trades, vwap}` in ticks; buckets without trades are omitted |
+| `GET /v1/markets/{ticker}/stats` | — | `{last_price_ticks, last_trade_ts, price_change_24h_ticks, volume_24h, trades_24h, high_24h_ticks, low_24h_ticks, volume_total, best_bid, best_ask, open_interest}` |
+| `GET /v1/markets/stats` | `tickers=a,b,c` (≤ 200) or none for every OPEN market | `{count, stats:[…]}` without book fields |
+
+### Trading
+
+All require `trading:write` and an `Idempotency-Key`.
+
+`POST /v1/orders/{order_id}/amend`
+
+```json
+{ "price_ticks": 52, "count": 10, "allow_cancel_replace": true }
+```
+
+Tries an in-place amend. When the engine cannot (the hold would change, or the event is
+margined) and `allow_cancel_replace` is true (default), the order is cancelled and the
+remaining quantity re-submitted as a new order. The response is an order response plus
+`"amended_via": "IN_PLACE" | "CANCEL_REPLACE" | "NONE"` and, for a replace,
+`cancelled_order`. A replaced order has a new `order_id` and loses queue priority; if the
+replacement is refused the response says `reject_code: "REPLACEMENT_FAILED"` and the
+original stays cancelled. The replacement keeps the original's time in force,
+`post_only`, `reduce_only`, self-trade setting and `expires_at`; an order at or within a
+second of its expiry is refused with `ORDER_EXPIRING` and left untouched.
+
+`POST /v1/orders/batch`
+
+```json
+{ "orders": [ { "client_order_id": "a1", "ticker": "SX-…", "side": "YES", "action": "BUY", "price_ticks": 51, "count": 10 } ] }
+```
+
+1–20 orders, each with a unique `client_order_id`. Orders are processed in sequence, not
+atomically. **Each order in a batch counts as one request against the write rate limit**
+(the same for each id in `cancel-batch`): a batch that does not fit in the remaining
+allowance is refused whole with `429 RATE_LIMITED` and places nothing. Response: `{results:[{index, status, body}], accepted, failed}` where `body` is
+what `POST /v1/orders` would have returned for that order.
+
+`POST /v1/orders/cancel-batch` `{ "order_ids": ["ord_…"] }` (1–50) and
+`POST /v1/orders/cancel-all` `{ "ticker": "SX-…" }` (ticker optional) both return
+`{cancelled:[order_id], failed:[{order_id, reject_code, reject_reason}]}`.
+
+`POST /v1/positions/{ticker}/close` `{ "count": 5, "price_ticks": 48 }` (both optional)
+sells the side held with a reduce-only order: a market IOC by default, a GTC limit when
+`price_ticks` is given. Returns the order response plus `position_before` and `closing`.
+`400 NO_POSITION` when flat.
+
+### Dead man's switch
+
+`POST /v1/account/cancel-after` `{ "seconds": 30 }` arms it (1–3600); `0` disarms.
+`GET /v1/account/cancel-after` returns `{armed, seconds, cancel_at, armed_at}`. While armed,
+every order the user places pushes `cancel_at` out by `seconds` again, and so does calling
+the endpoint again; if the deadline passes, all of the user's working orders are cancelled.
+
+The deadline is kept and fired by the order router, next to the orders, so it works even
+when the API gateway is down. If the matching engine cannot be reached at that moment the
+switch keeps trying every second until every order is off the book.
+
+A second trigger is available on the WebSocket: `{ "op": "cancel_on_disconnect" }` cancels
+everything if that connection drops (see WebSocket API).
+
+### API key limits
+
+`POST /v1/account/api-keys` accepts an optional `limits` object and
+`PATCH /v1/account/api-keys/{key_id}/limits` `{ "limits": { … } }` replaces it
+(`null` removes all limits):
+
+```json
+{
+  "read_only": false,
+  "max_order_notional_micro_usdc": 50000000,
+  "max_order_count": 100,
+  "max_daily_notional_micro_usdc": 500000000,
+  "allowed_tickers": ["SX-FEDDEC-26OCT-H25"],
+  "allowed_event_tickers": [],
+  "ip_allowlist": ["203.0.113.7"]
+}
+```
+
+Limits are enforced twice with the same rule: by the gateway (HTTP `403` with
+`{"error":{"code":"KEY_LIMIT_EXCEEDED","message":…,"limit":"max_order_count"}}`) and by the
+order router (an order response with `reject_code: "KEY_LIMIT_EXCEEDED"`). A key with limits
+can only create or patch keys that are at least as restricted; a Bearer session can set any
+limits. Order notional is the amount at risk: `price × count` for a buy, `(100 − price) ×
+count` for a binary sell, `price × tick value × count` for futures. `ip_allowlist` is matched
+against the client address reported by the edge proxy (`X-Forwarded-For`).
+
+### Settlement history
+
+`GET /v1/account/settlements?ticker=&limit=` (`account:read`) lists the caller's payouts,
+newest first: `{ticker, event_ticker, outcome_numeric_value, outcome_categorical_value,
+winner_payout_per_contract_micro_usdc, position_qty, payout_micro_usdc, status, posted_at}`.
+
+### Several order books in one call
+
+`GET /v1/orderbooks?tickers=SX-A,SX-B&depth=10` (no auth; 1–20 tickers, `depth` 1–100, default 10)
+returns `{count, orderbooks:[…], errors:[{ticker, code}]}`. Each entry has the same body as
+`GET /v1/markets/{ticker}/orderbook`, in the order requested. A ticker that does not exist is
+listed in `errors` with `NOT_FOUND`; one whose book cannot be read with `BOOK_UNAVAILABLE`.
+
+### Activity feed
+
+`GET /v1/account/activity` (`account:read`) is one newest-first feed of everything that
+happened on the account.
+
+| Query | Meaning |
+|---|---|
+| `types` | Comma list of `fill`, `order`, `settlement`, `cash`; default all |
+| `from`, `to` | RFC 3339 or unix seconds; `to` is exclusive |
+| `ticker` | Only that market (cash movements are then omitted) |
+| `limit` | 1–200, default 50 |
+
+Response: `{count, types, activity:[…], next_to}`. Every item has `type`, `id`, `ts`, `ticker`
+plus type-specific fields:
+
+| `type` | Fields |
+|---|---|
+| `fill` | `role` (maker/taker), `order_id`, `side`, `action`, `price_ticks`, `count`, `fee_micro_usdc`, `global_seq` |
+| `order` | `status`, `client_order_id`, `side`, `action`, `price_ticks`, `count`, `filled_count`, `cancelled_count`, `expired_count`, `reject_code`, `created_at` — one item per order at its latest update |
+| `settlement` | `position_qty`, `payout_micro_usdc`, `status` |
+| `cash` | `reason_code`, `direction` (DR/CR), `amount_micro_usdc`, `running_balance_micro_usdc`, `memo` |
+
+To page backwards, pass the returned `next_to` as `to`. `next_to` is `null` on the last page.
+
+### Order expiry (GTD)
+
+An order placed with `expires_at` now leaves the book when that time passes: the router
+checks every second, cancels the order in the engine, sets `status: EXPIRED` with
+`expired_count` equal to the unfilled remainder, and releases its hold. Subscribers of the
+`orders` WebSocket channel receive the `order_update`.
+
 ## WebSocket API
 
 The WebSocket endpoint is:
@@ -992,14 +1204,46 @@ either of two ways:
 | `unsubscribe` | `channel`, `ticker` | `unsubscribed`, or `error NOT_SUBSCRIBED` |
 | `auth` | `token` or `api_key` | `authenticated`, or `error UNAUTHENTICATED` |
 | `ping` | — | `{ "type": "pong", "ts": "<rfc3339>" }` |
+| `cancel_on_disconnect` | `enabled` (default true) | `{ "type": "cancel_on_disconnect", "enabled": true }`; needs authentication. While armed, this connection closing for any reason cancels all of the user's working orders. Send `enabled: false` before closing on purpose |
+
+Channels for `subscribe` / `unsubscribe`:
+
+| `channel` | Auth | `ticker` | Frames |
+|---|---|---|---|
+| `market` | no | required | `market_book_snapshot`, `market_book_delta`, `market_trade` |
+| `private` | yes | required | `private_fill` |
+| `orders` | yes | optional (`*` = all) | `order_update` on every change to one of your orders: accepted, partial, filled, cancelled, expired, rejected |
+| `ticker` | no | optional (`*` = all) | `ticker` on every trade: last price and rolling 24h volume, trades, high, low, change. A single-ticker subscription starts with the current values |
+| `candles` | no | required, plus `interval` (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`; default `1m`) | `candle` after every trade; the finished candle is re-sent with `closed: true` when a new bucket starts |
+| `lifecycle` | no | optional (`*` = all) | `market_lifecycle` when a contract changes state (`OPEN` → `CLOSED` → `SETTLED`…) |
+| `exchange` | no | none | `exchange_status` at once with the mode in force, then on every change: `{type, mode, configured_mode, trading_active, in_maintenance, message, maintenance_starts_at, maintenance_ends_at, ts}` |
+
+```json
+{ "op": "subscribe", "channel": "orders" }
+{ "op": "subscribe", "channel": "candles", "ticker": "SX-FEDDEC-26OCT-H25", "interval": "5m" }
+```
+
+```json
+{ "type": "order_update", "order_id": "ord_…", "client_order_id": "my-1", "ticker": "SX-…", "status": "PARTIAL", "previous_status": "OPEN", "price_ticks": 51, "count": 10, "filled_count": 4, "remaining_count": 6, "cancelled_count": 0, "expired_count": 0, "avg_fill_price_ticks": 51, "reject_code": "", "updated_at": "2026-11-10T09:10:00.000Z" }
+{ "type": "ticker", "ticker": "SX-…", "last_price_ticks": 51, "last_count": 3, "price_change_24h_ticks": 2, "volume_24h": 420, "trades_24h": 37, "high_24h_ticks": 53, "low_24h_ticks": 48, "global_seq": 8202, "ts": "…" }
+{ "type": "candle", "ticker": "SX-…", "interval": "1m", "ts": "2026-11-10T09:10:00Z", "open": 51, "high": 53, "low": 51, "close": 52, "volume": 18, "trades": 4, "closed": false }
+{ "type": "market_lifecycle", "ticker": "SX-…", "event_ticker": "XEV-…", "old_state": "OPEN", "new_state": "CLOSED", "close_at": "…", "ts": "…" }
+```
+
+`orders` and `lifecycle` are driven by database triggers, so they also report orders
+expired by the sweeper and contracts closed by an operator. If a connection falls behind,
+it receives `{"type":"error","code":"EVENTS_DROPPED","channel":…,"skipped":n}` and should
+reconcile over REST. `ticker` statistics are indicative; `GET /v1/markets/{ticker}/stats`
+is authoritative. A `candles` subscription counts once per ticker and interval.
 
 Each connection may hold at most `WS_MAX_SUBSCRIPTIONS` subscriptions (default
 50); beyond that the server answers `error SUBSCRIPTION_LIMIT`.
 
 Error frames always carry a stable `code` and a human-readable `message`:
 `INVALID_MESSAGE`, `UNSUPPORTED_OPERATION`, `CHANNEL_REQUIRED`,
-`TICKER_REQUIRED`, `UNKNOWN_CHANNEL`, `UNAUTHENTICATED`, `NOT_SUBSCRIBED`,
-`SUBSCRIPTION_LIMIT`, `SUBSCRIBE_FAILED`, `NATS_UNAVAILABLE`.
+`TICKER_REQUIRED`, `UNKNOWN_CHANNEL`, `INVALID_INTERVAL`, `UNAUTHENTICATED`,
+`NOT_SUBSCRIBED`, `SUBSCRIPTION_LIMIT`, `SUBSCRIBE_FAILED`, `EVENTS_DROPPED`,
+`NATS_UNAVAILABLE`.
 
 ### Subscribe to market data
 

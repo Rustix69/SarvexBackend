@@ -32,6 +32,10 @@ pub struct Principal {
     pub user_id: String,
     pub scopes: Vec<String>,
     pub method: AuthMethod,
+    /// `auth.api_keys.key_id` when the request used an API key.
+    pub key_id: Option<String>,
+    /// The key's trading caps as stored (`sarvex_domain::guards::KeyLimits` JSON); empty = none.
+    pub limits_json: String,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +53,8 @@ struct ApiKeyRecord {
     user_id: String,
     scopes: Vec<String>,
     expires_at: Option<i64>,
+    key_id: Option<String>,
+    limits_json: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,6 +157,8 @@ impl Authenticator {
                     user_id,
                     scopes: vec!["*".to_owned()],
                     method: AuthMethod::Demo,
+                    key_id: None,
+                    limits_json: String::new(),
                 })
                 .ok_or_else(|| anyhow!("invalid demo token"));
         }
@@ -172,6 +180,8 @@ impl Authenticator {
                 .map(str::to_owned)
                 .collect(),
             method: AuthMethod::Jwt,
+                    key_id: None,
+                    limits_json: String::new(),
         })
     }
 
@@ -208,6 +218,19 @@ impl Authenticator {
         scopes: Vec<String>,
         expires_at: Option<i64>,
     ) {
+        self.register_api_key_with_limits(key_hash, user_id, scopes, expires_at, None, String::new());
+    }
+
+    /// Register (or replace) a key together with its id and trading caps.
+    pub fn register_api_key_with_limits(
+        &self,
+        key_hash: String,
+        user_id: String,
+        scopes: Vec<String>,
+        expires_at: Option<i64>,
+        key_id: Option<String>,
+        limits_json: String,
+    ) {
         if let Ok(mut keys) = self.api_keys.write() {
             keys.insert(
                 key_hash,
@@ -215,8 +238,22 @@ impl Authenticator {
                     user_id,
                     scopes,
                     expires_at,
+                    key_id,
+                    limits_json,
                 },
             );
+        }
+    }
+
+    /// Replace the cached caps of a key identified by its id. Returns false when not cached.
+    pub fn update_api_key_limits(&self, key_id: &str, limits_json: String) -> bool {
+        let Ok(mut keys) = self.api_keys.write() else { return false };
+        match keys.values_mut().find(|record| record.key_id.as_deref() == Some(key_id)) {
+            Some(record) => {
+                record.limits_json = limits_json;
+                true
+            }
+            None => false,
         }
     }
 
@@ -244,6 +281,8 @@ impl Authenticator {
             user_id: record.user_id,
             scopes: record.scopes,
             method: AuthMethod::ApiKey,
+            key_id: record.key_id,
+            limits_json: record.limits_json,
         })
     }
 }
