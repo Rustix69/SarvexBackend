@@ -173,7 +173,7 @@ def trigger_checks():
         _, js = call("POST", "/v1/auth/register", {"name": "API Smoke Test", "user_id": u,
                      "email": f"{u}@example.com", "password": secrets.token_urlsafe(18)})
         tok = js.get("token")
-        call("POST", "/v1/demo/deposits/credit", {"amount_usdc": 100, "note": "smoke"}, tok, f"smoke-fund-{tag}-{RUN}")
+        call("POST", "/v1/demo/deposits/credit", {"amount_usdc": 2000, "note": "smoke"}, tok, f"smoke-fund-{tag}-{RUN}")
         return tok
 
     ta, tb = new_user("ta"), new_user("tb")
