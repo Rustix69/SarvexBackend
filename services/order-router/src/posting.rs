@@ -277,7 +277,7 @@ async fn plan_leg(pool: &PgPool, contract: &Contract, row: &PgRow, leg: &Leg, ot
     Ok(plan_from_row(&stored, leg.hold_id.clone()))
 }
 
-async fn post_transaction(
+pub(crate) async fn post_transaction(
     ledger: &LedgerClient<Channel>,
     key: String,
     reason: &str,
@@ -319,7 +319,7 @@ pub fn escrow_account(ticker: &str) -> String {
     format!("LIAB:HOUSE:UNSETTLED_TRADES:{ticker}")
 }
 
-fn cash_account(user_id: &str) -> String {
+pub(crate) fn cash_account(user_id: &str) -> String {
     format!("LIAB:USER:{user_id}:CASH")
 }
 
@@ -385,6 +385,163 @@ pub async fn post_fill(pool: &PgPool, ledger: &LedgerClient<Channel>, contract: 
         .await
         .map_err(internal)?;
     Ok(())
+}
+
+// ---- fees ------------------------------------------------------------------------
+
+/// Records and charges the fees of one fill. Called after the fill's money has moved.
+///
+/// Every leg gets a row in `orders.fill_fees`, including a zero fee, so the fee history is
+/// complete from day one. The ledger itself cannot hold a zero-amount entry, so a zero fee is
+/// journalled and nothing is posted; a non-zero fee is committed from the order's hold when
+/// the hold has room (the router reserves the worst-case fee there) and otherwise taken from
+/// cash, to `REVENUE:TRADING_FEES`. The split is stored before money moves and reused on
+/// retry, and each ledger call has its own idempotency key.
+pub async fn settle_fill_fees(pool: &PgPool, ledger: &LedgerClient<Channel>, contract: &Contract, row: &PgRow) -> Result<(), Status> {
+    let fill_id: String = row.get("fill_id");
+    let ticker: String = row.get("ticker");
+    let schedule = sarvex_domain::fees::FeeSchedule::current();
+    let is_binary = contract.kind == ContractKind::Binary as i32;
+    let price: i64 = row.get("price_ticks");
+    let count: i64 = row.get("count");
+    let [maker, taker] = legs(row);
+    let same_order = maker.order_id == taker.order_id;
+    for (leg, bps) in [(taker, schedule.taker_fee_bps), (maker, schedule.maker_fee_bps)] {
+        if same_order && leg.party == "maker" {
+            continue;
+        }
+        // What this leg is charged on: the price of the side it trades. For a binary leg that
+        // is its opening cost plus its closing proceeds, from the split posting already stored.
+        let basis = if is_binary {
+            let split = sqlx::query("SELECT opening_count, closing_count FROM orders.fill_postings WHERE fill_id = $1 AND party = $2")
+                .bind(&fill_id)
+                .bind(leg.party)
+                .fetch_optional(pool)
+                .await
+                .map_err(internal)?;
+            // A margined fill has no posting plan; it is treated as opening.
+            let (opening, closing) = split.map(|r| (r.get::<i64, _>("opening_count"), r.get::<i64, _>("closing_count"))).unwrap_or((count, 0));
+            sarvex_domain::fees::binary_leg_basis_micro(leg.action == Action::Buy as i32, leg_price(contract.kind, leg.side, price), opening, closing)
+        } else {
+            sarvex_domain::fees::trade_notional_micro(false, price, count, contract.tick_value_micro)
+        };
+        let plan = plan_fee(pool, &fill_id, &ticker, &leg, basis, bps, sarvex_domain::fees::fee_micro(basis, bps)).await?;
+        // Keep the fill row in step with what is actually charged.
+        let column = if leg.party == "taker" { "taker_fee_micro_usdc" } else { "maker_fee_micro_usdc" };
+        sqlx::query(&format!("UPDATE orders.fills SET {column} = $2 WHERE fill_id = $1 AND {column} IS DISTINCT FROM $2"))
+            .bind(&fill_id)
+            .bind(plan.fee)
+            .execute(pool)
+            .await
+            .map_err(internal)?;
+        if plan.executed {
+            continue;
+        }
+        if plan.from_hold > 0 {
+            let hold_id = leg
+                .hold_id
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| Status::failed_precondition("fee planned from a hold the order does not have"))?;
+            let mut client = ledger.clone();
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                client.commit_hold(sarvex_contracts::sarvex::v1::CommitHoldRequest {
+                    idempotency_key: format!("fill:{fill_id}:{}:fee", leg.party),
+                    hold_id: hold_id.to_owned(),
+                    commit_amount_micro_usdc: plan.from_hold,
+                    release_amount_micro_usdc: 0,
+                    destination_account_code: sarvex_domain::fees::FEE_REVENUE_ACCOUNT.to_owned(),
+                    reason_code: "FILL_FEE".to_owned(),
+                    additional_entries: Vec::new(),
+                }),
+            )
+            .await
+            .map_err(|_| Status::deadline_exceeded("ledger fee posting timed out"))?
+            .map_err(internal)?;
+        }
+        if plan.from_cash > 0 {
+            post_transaction(
+                ledger,
+                format!("fill:{fill_id}:{}:fee-cash", leg.party),
+                "FILL_FEE",
+                &cash_account(&leg.user_id),
+                sarvex_domain::fees::FEE_REVENUE_ACCOUNT,
+                plan.from_cash,
+                "trading fee",
+            )
+            .await?;
+        }
+        sqlx::query("UPDATE orders.fill_fees SET executed_at = now() WHERE fill_id = $1 AND party = $2 AND executed_at IS NULL")
+            .bind(&fill_id)
+            .bind(leg.party)
+            .execute(pool)
+            .await
+            .map_err(internal)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FeePlan {
+    fee: i64,
+    from_hold: i64,
+    from_cash: i64,
+    executed: bool,
+}
+
+/// Plans a leg's fee once; later calls return the stored plan. A zero fee is stored as
+/// already executed, because there is nothing to move.
+async fn plan_fee(pool: &PgPool, fill_id: &str, ticker: &str, leg: &Leg, notional: i64, bps: i64, fee: i64) -> Result<FeePlan, Status> {
+    let fee = fee.max(0);
+    let stored = |row: PgRow| FeePlan {
+        fee: row.get("fee_micro_usdc"),
+        from_hold: row.get("from_hold_micro_usdc"),
+        from_cash: row.get("from_cash_micro_usdc"),
+        executed: row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("executed_at").is_some(),
+    };
+    let existing = sqlx::query("SELECT fee_micro_usdc, from_hold_micro_usdc, from_cash_micro_usdc, executed_at FROM orders.fill_fees WHERE fill_id = $1 AND party = $2")
+        .bind(fill_id)
+        .bind(leg.party)
+        .fetch_optional(pool)
+        .await
+        .map_err(internal)?;
+    if let Some(row) = existing {
+        return Ok(stored(row));
+    }
+    let hold_free = if fee > 0 {
+        let free = hold_available(pool, leg.hold_id.as_deref(), &leg.order_id, fill_id, leg.party).await?;
+        // Fees of the order's other fills that are planned from the hold but not yet posted.
+        let pending: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(from_hold_micro_usdc), 0)::BIGINT FROM orders.fill_fees WHERE order_id = $1 AND executed_at IS NULL")
+            .bind(&leg.order_id)
+            .fetch_one(pool)
+            .await
+            .map_err(internal)?;
+        (free - pending).max(0)
+    } else {
+        0
+    };
+    let (from_hold, from_cash) = sarvex_domain::fees::split_fee(fee, hold_free);
+    let row = sqlx::query(
+        "INSERT INTO orders.fill_fees (fill_id, party, order_id, user_id, ticker, notional_micro_usdc, fee_bps, fee_micro_usdc, from_hold_micro_usdc, from_cash_micro_usdc, executed_at) \
+         VALUES ($1,$2,$3,$4,$5,$6::bigint,$7::integer,$8::bigint,$9::bigint,$10::bigint, CASE WHEN $8::bigint = 0 THEN now() ELSE NULL END) \
+         ON CONFLICT (fill_id, party) DO UPDATE SET fill_id = EXCLUDED.fill_id \
+         RETURNING fee_micro_usdc, from_hold_micro_usdc, from_cash_micro_usdc, executed_at",
+    )
+    .bind(fill_id)
+    .bind(leg.party)
+    .bind(&leg.order_id)
+    .bind(&leg.user_id)
+    .bind(ticker)
+    .bind(notional)
+    .bind(bps as i32)
+    .bind(fee)
+    .bind(from_hold)
+    .bind(from_cash)
+    .fetch_one(pool)
+    .await
+    .map_err(internal)?;
+    Ok(stored(row))
 }
 
 // ---- repair of past fills ----------------------------------------------------

@@ -20,6 +20,8 @@ use sqlx::Row;
 use std::{collections::HashMap, env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinHandle};
 
+mod channels;
+
 const DEFAULT_MAX_SUBSCRIPTIONS: usize = 50;
 const PROTOCOL: &str = "sarvaex-ws/1";
 
@@ -29,6 +31,8 @@ struct AppState {
     me_addr: String,
     auth: Arc<Authenticator>,
     pool: sqlx::PgPool,
+    /// Order and lifecycle events from Postgres NOTIFY, fanned out to subscribed connections.
+    pg_events: tokio::sync::broadcast::Sender<channels::PgEvent>,
 }
 
 /// Client → server command. One socket carries every operation:
@@ -42,6 +46,10 @@ struct ClientCommand {
     token: Option<String>,
     /// API key (`svx_live_…`) for in-band authentication; needs the `websocket:read` scope.
     api_key: Option<String>,
+    /// Candle interval for the `candles` channel: 1m, 5m, 15m, 1h, 4h or 1d (default 1m).
+    interval: Option<String>,
+    /// For `cancel_on_disconnect`: true to arm (default), false to disarm.
+    enabled: Option<bool>,
 }
 
 fn error_message(code: &str, message: &str) -> Message {
@@ -148,11 +156,14 @@ async fn main() -> anyhow::Result<()> {
     sarvex_runtime::init_tracing("gw-ws");
     let auth = Arc::new(Authenticator::from_env()?);
     let pool = sarvex_db::connect().await?;
+    let (pg_events, _) = tokio::sync::broadcast::channel(4096);
+    tokio::spawn(channels::run_pg_listener(pool.clone(), pg_events.clone()));
     let state = AppState {
         nats_url: env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".to_owned()),
         me_addr: env::var("ME_CORE_ADDR").unwrap_or_else(|_| "http://127.0.0.1:50054".to_owned()),
         auth,
         pool,
+        pg_events,
     };
     let port = env::var("HTTP_PORT").unwrap_or_else(|_| "8082".to_owned());
     let addr: SocketAddr = format!("0.0.0.0:{port}").parse()?;
@@ -226,6 +237,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
     let limit = max_subscriptions();
     let (event_tx, mut event_rx) = mpsc::channel::<Value>(128);
     let mut subscriptions: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let mut cancel_on_disconnect = false;
     loop {
         tokio::select! {
             incoming = receiver.next() => {
@@ -242,6 +254,16 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
                         let op = command.op.to_ascii_lowercase();
                         let reply: Option<Message> = match op.as_str() {
                             "ping" => Some(text_message(json!({"type":"pong","ts":chrono_now()}))),
+                            // When armed, this connection closing for any reason cancels the
+                            // user's working orders (order-router does the cancelling).
+                            "cancel_on_disconnect" => {
+                                if user_id.is_none() {
+                                    Some(error_message("UNAUTHENTICATED", "authenticate before arming cancel-on-disconnect"))
+                                } else {
+                                    cancel_on_disconnect = command.enabled.unwrap_or(true);
+                                    Some(text_message(json!({"type":"cancel_on_disconnect","enabled":cancel_on_disconnect})))
+                                }
+                            }
                             "auth" => {
                                 match authenticate_command(&command, &state.auth, &state.pool).await {
                                     Some(authenticated) => {
@@ -253,9 +275,16 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
                             }
                             "subscribe" | "unsubscribe" => {
                                 let Some(channel) = command.channel.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
-                                    if sender.send(error_message("CHANNEL_REQUIRED", "channel must be `market` or `private`")).await.is_err() { break; }
+                                    if sender.send(error_message("CHANNEL_REQUIRED", "channel must be one of market, private, orders, ticker, candles, lifecycle, exchange")).await.is_err() { break; }
                                     continue;
                                 };
+                                // orders, ticker, candles and lifecycle live in channels.rs.
+                                let channel_lower = channel.to_ascii_lowercase();
+                                if channels::is_extended_channel(&channel_lower) {
+                                    let reply = channels::handle(&op, &channel_lower, &command, &state, &nats, &user_id, &mut subscriptions, limit, &event_tx).await;
+                                    if sender.send(reply).await.is_err() { break; }
+                                    continue;
+                                }
                                 let Some(ticker) = command.ticker.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
                                     if sender.send(error_message("TICKER_REQUIRED", "ticker is required")).await.is_err() { break; }
                                     continue;
@@ -263,7 +292,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
                                 let is_market = channel.eq_ignore_ascii_case("market");
                                 let is_private = channel.eq_ignore_ascii_case("private");
                                 if !is_market && !is_private {
-                                    if sender.send(error_message("UNKNOWN_CHANNEL", "channel must be `market` or `private`")).await.is_err() { break; }
+                                    if sender.send(error_message("UNKNOWN_CHANNEL", "channel must be one of market, private, orders, ticker, candles, lifecycle, exchange")).await.is_err() { break; }
                                     continue;
                                 }
                                 let channel_name = if is_market { "market" } else { "private" };
@@ -319,7 +348,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
                                     }
                                 }
                             }
-                            _ => Some(error_message("UNSUPPORTED_OPERATION", "op must be one of subscribe, unsubscribe, auth, ping")),
+                            _ => Some(error_message("UNSUPPORTED_OPERATION", "op must be one of subscribe, unsubscribe, auth, ping, cancel_on_disconnect")),
                         };
                         if let Some(reply) = reply {
                             if sender.send(reply).await.is_err() { break; }
@@ -334,6 +363,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
                 if sender.send(Message::Text(event.to_string().into())).await.is_err() { break; }
             }
             else => break,
+        }
+    }
+    if cancel_on_disconnect {
+        if let Some(user) = user_id.as_deref() {
+            channels::trigger_cancel_on_disconnect(&state.pool, user).await;
         }
     }
     for (_, subscription) in subscriptions {
@@ -619,6 +653,10 @@ mod tests {
         assert_eq!(key.api_key.as_deref(), Some("svx_live_abc"));
         let ping: ClientCommand = serde_json::from_str(r#"{"op":"ping"}"#).unwrap();
         assert_eq!(ping.op, "ping");
+        let cod: ClientCommand = serde_json::from_str(r#"{"op":"cancel_on_disconnect","enabled":false}"#).unwrap();
+        assert_eq!(cod.enabled, Some(false));
+        let cod_default: ClientCommand = serde_json::from_str(r#"{"op":"cancel_on_disconnect"}"#).unwrap();
+        assert_eq!(cod_default.enabled.unwrap_or(true), true, "arming is the default");
         assert!(serde_json::from_str::<ClientCommand>(r#"{"channel":"market"}"#).is_err(), "op is required");
     }
 

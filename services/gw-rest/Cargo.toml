@@ -18,6 +18,7 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+sarvex-domain = { path = "../crates/sarvex-domain" }
 sarvex-contracts = { path = "../crates/sarvex-contracts" }
 sarvex-auth = { path = "../crates/sarvex-auth" }
 sarvex-db = { path = "../crates/sarvex-db" }

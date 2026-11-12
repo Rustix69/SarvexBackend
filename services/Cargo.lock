@@ -814,6 +814,7 @@ dependencies = [
  "sarvex-auth",
  "sarvex-contracts",
  "sarvex-db",
+ "sarvex-domain",
  "sarvex-me-client",
  "sarvex-runtime",
  "serde",

@@ -1,0 +1,11 @@
+ALTER TABLE orders.cancel_after DROP COLUMN IF EXISTS source;
+DELETE FROM orders.cancel_after WHERE seconds = 0;
+ALTER TABLE orders.cancel_after DROP CONSTRAINT IF EXISTS cancel_after_seconds_check;
+ALTER TABLE orders.cancel_after ADD CONSTRAINT cancel_after_seconds_check CHECK (seconds > 0 AND seconds <= 3600);
+DROP VIEW IF EXISTS orders.exchange_status_now;
+ALTER TABLE orders.exchange_status DROP CONSTRAINT IF EXISTS exchange_status_window_check;
+ALTER TABLE orders.exchange_status ADD COLUMN IF NOT EXISTS trading_active BOOLEAN NOT NULL DEFAULT TRUE;
+UPDATE orders.exchange_status SET trading_active = (mode = 'OPEN');
+ALTER TABLE orders.exchange_status DROP COLUMN IF EXISTS updated_by, DROP COLUMN IF EXISTS maintenance_mode, DROP COLUMN IF EXISTS mode;
+ALTER TABLE IF EXISTS orders.exchange_status SET SCHEMA gateway;
+ALTER TABLE IF EXISTS orders.cancel_after SET SCHEMA gateway;

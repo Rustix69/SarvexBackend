@@ -30,6 +30,11 @@ message SubmitOrderRequest {
   SelfTradePreventionType stp = 11;
   google.protobuf.Timestamp expires_at = 12;
   string idempotency_key = 13;
+  // Set by the gateway when the order was placed with an API key. `key_limits_json` is the
+  // key's caps (sarvex_domain::guards::KeyLimits as JSON); the router re-checks them so the
+  // caps hold on every path. Empty for Bearer sessions and internal callers.
+  string api_key_id = 14;
+  string key_limits_json = 15;
 }
 
 message SubmitOrderResponse {
