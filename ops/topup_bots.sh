@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: ops/topup_bots.sh <usdc_per_bot> [bot numbers...]   (default: all 30)
-# Run on the prod box. Each call uses a fresh Idempotency-Key.
+# Max 1,000,000 USDC per call (gateway rejects more with 400). Run on the prod box.
 set -u
 AMOUNT="${1:?usdc per bot}"; shift
 BOTS=("$@"); [ ${#BOTS[@]} -eq 0 ] && BOTS=($(seq 1 30))
