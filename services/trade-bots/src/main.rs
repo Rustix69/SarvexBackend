@@ -480,8 +480,8 @@ async fn seed_books(
                 level as i64,
             );
             let count = quote_count(market, round + level as u64);
-            let bid_bot = &bots[(level - 1) % maker_count];
-            let ask_bot = &bots[maker_count + ((level - 1) % maker_count)];
+            let bid_bot = &bots[maker_slot(level, round, market_index, maker_count)];
+            let ask_bot = &bots[maker_count + maker_slot(level, round, market_index, maker_count)];
             if need_bid {
                 let Some(bid) = bid else { continue };
                 let bid_outcome = submit_order(
@@ -708,6 +708,14 @@ async fn post_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_str(&body).with_context(|| format!("invalid JSON response from {url}"))
 }
 
+/// Which maker bot quotes a level. The nearest levels are hit by takers every
+/// round, so a fixed bot per level would absorb all the fills, run out of
+/// margin and leave the inner levels permanently rejected. Rotating by round
+/// and market spreads that load across every maker.
+fn maker_slot(level: usize, round: u64, market_index: usize, maker_count: usize) -> usize {
+    (level - 1 + round as usize + market_index) % maker_count
+}
+
 fn price_step(market: &Market) -> i64 {
     market.tick_size.max(1)
 }
@@ -840,5 +848,21 @@ mod tests {
         assert_eq!(passive_bid_price(&market, 50, Some(&ask), 2), Some(29));
         assert_eq!(passive_ask_price(&market, 50, Some(&bid), 1), Some(67));
         assert_eq!(passive_ask_price(&market, 50, Some(&bid), 2), Some(69));
+    }
+
+    #[test]
+    fn maker_rotation_spreads_the_nearest_level_across_all_makers() {
+        let makers = 10;
+        let mut seen = std::collections::HashSet::new();
+        for round in 1..=makers as u64 {
+            let slot = maker_slot(1, round, 0, makers);
+            assert!(slot < makers);
+            seen.insert(slot);
+        }
+        assert_eq!(seen.len(), makers);
+        // Different levels in one round never share a bot.
+        let slots: std::collections::HashSet<_> =
+            (1..=8).map(|level| maker_slot(level, 7, 3, makers)).collect();
+        assert_eq!(slots.len(), 8);
     }
 }
