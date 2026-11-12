@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Deletes idempotency records that expired more than a day ago, in small batches,
+# so the table cannot grow without bound. Install to /usr/local/bin, cron every 10 min.
+set -u
+LOG=/var/log/sarvex-prune.log
+exec 9>/var/lock/sarvex-prune.lock
+flock -n 9 || exit 0
+total=0
+for _ in $(seq 1 60); do
+  n=$(docker exec -i sarvex-rust-postgres-1 sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -tA' <<'SQL'
+WITH d AS (
+  DELETE FROM gateway.idempotency_records
+  WHERE ctid IN (SELECT ctid FROM gateway.idempotency_records
+                 WHERE expires_at < now() - interval '1 day' LIMIT 20000)
+  RETURNING 1)
+SELECT count(*) FROM d;
+SQL
+  ) || break
+  n=${n//[^0-9]/}; [ -z "$n" ] && break
+  total=$((total+n)); [ "$n" -lt 20000 ] && break
+done
+echo "$(date -u +%FT%TZ) pruned $total" >> "$LOG"
