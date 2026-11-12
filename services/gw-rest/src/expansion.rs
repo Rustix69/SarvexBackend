@@ -1404,12 +1404,15 @@ pub(crate) async fn list_account_activity(
                    jsonb_build_object('reason_code', t.reason_code, 'direction', e.direction::text, \
                      'amount_micro_usdc', e.amount_micro_usdc, 'running_balance_micro_usdc', e.running_balance_micro_usdc, \
                      'memo', COALESCE(e.memo, '')) \
-              FROM ledger.entries e \
-              JOIN ledger.accounts a ON a.account_id = e.account_id \
+              FROM ledger.accounts a \
+              CROSS JOIN LATERAL ( \
+                SELECT x.* FROM ledger.entries x \
+                 WHERE x.account_id = a.account_id \
+                   AND ($2::timestamptz IS NULL OR x.posted_at >= $2) AND ($3::timestamptz IS NULL OR x.posted_at < $3) \
+                 ORDER BY x.entry_id DESC LIMIT $5) e \
               JOIN ledger.transactions t ON t.tx_id = e.tx_id \
              WHERE a.user_id=$1 AND a.account_code LIKE '%:CASH' AND 'cash' = ANY($4) AND $6::text IS NULL \
-               AND ($2::timestamptz IS NULL OR e.posted_at >= $2) AND ($3::timestamptz IS NULL OR e.posted_at < $3) \
-             ORDER BY e.posted_at DESC LIMIT $5) \
+             ORDER BY e.entry_id DESC LIMIT $5) \
          ) activity ORDER BY ts DESC, kind, ref_id LIMIT $5",
     )
     .bind(&user_id)
