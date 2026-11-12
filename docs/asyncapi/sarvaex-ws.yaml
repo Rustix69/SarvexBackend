@@ -375,7 +375,7 @@ channels:
             order_id: { type: string }
             client_order_id: { type: string }
             ticker: { type: string }
-            status: { type: string, enum: [PENDING, OPEN, PARTIAL, FILLED, CANCELLED, REJECTED, EXPIRED] }
+            status: { type: string, enum: [PENDING, OPEN, PARTIAL, FILLED, CANCELLED, REJECTED, EXPIRED, TRIGGER_PENDING, TRIGGER_FIRED, TRIGGER_CANCELLED, TRIGGER_REJECTED, TRIGGER_EXPIRED], description: 'TRIGGER_* statuses are stop and take-profit orders. TRIGGER_FIRED means a normal order was placed; fired_order_id is its id.' }
             previous_status: { type: string, description: Status before this change; null for a new order }
             price_ticks: { type: integer }
             count: { type: integer }
@@ -385,11 +385,15 @@ channels:
             expired_count: { type: integer }
             avg_fill_price_ticks: { type: integer }
             reject_code: { type: string }
+            trigger_price_ticks: { type: integer, description: 'Only on trigger orders: the price that arms the order' }
+            fired_order_id: { type: [string, 'null'], description: 'Only on trigger orders: the order placed when it fired' }
             updated_at: { type: string, format: date-time }
         x-private: true
         examples:
           - name: partial
             payload: { type: order_update, order_id: ord_123, client_order_id: my-1, ticker: SX-FEDDEC-26OCT-H25, status: PARTIAL, previous_status: OPEN, price_ticks: 51, count: 10, filled_count: 4, remaining_count: 6, cancelled_count: 0, expired_count: 0, avg_fill_price_ticks: 51, reject_code: "", updated_at: "2026-11-10T09:10:00.000Z" }
+          - name: trigger_fired
+            payload: { type: order_update, order_id: trg_9f2c, client_order_id: stop-1, ticker: SXF-USCPIYOY-26SEP, status: TRIGGER_FIRED, previous_status: TRIGGER_PENDING, price_ticks: 0, count: 5, filled_count: 0, remaining_count: 5, cancelled_count: 0, expired_count: 0, avg_fill_price_ticks: 0, reject_code: "", trigger_price_ticks: 420, fired_order_id: ord_123, updated_at: "2026-11-12T20:10:00.000Z" }
       ticker:
         name: ticker
         title: Ticker

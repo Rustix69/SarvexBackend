@@ -89,7 +89,7 @@ pub(crate) fn order_update_frame(payload: &Value) -> Value {
     let int = |name: &str| payload.get(name).and_then(Value::as_i64).unwrap_or(0);
     let count = int("count");
     let remaining = (count - int("filled_count") - int("cancelled_count") - int("expired_count")).max(0);
-    json!({
+    let mut frame = json!({
         "type": "order_update",
         "order_id": payload.get("order_id").cloned().unwrap_or(Value::Null),
         "client_order_id": payload.get("client_order_id").cloned().unwrap_or(Value::Null),
@@ -105,7 +105,13 @@ pub(crate) fn order_update_frame(payload: &Value) -> Value {
         "avg_fill_price_ticks": int("avg_fill_price_ticks"),
         "reject_code": payload.get("reject_code").cloned().unwrap_or(Value::Null),
         "updated_at": payload.get("updated_at").cloned().unwrap_or(Value::Null),
-    })
+    });
+    // Trigger orders (status TRIGGER_*) also say what arms them and, once fired, which order they became.
+    if let Some(trigger) = payload.get("trigger_price_ticks").filter(|v| !v.is_null()) {
+        frame["trigger_price_ticks"] = trigger.clone();
+        frame["fired_order_id"] = payload.get("fired_order_id").cloned().unwrap_or(Value::Null);
+    }
+    frame
 }
 
 pub(crate) fn lifecycle_frame(payload: &Value) -> Value {
@@ -569,5 +575,23 @@ mod tests {
         assert_eq!(frame["low_24h_ticks"], 49);
         assert_eq!(frame["volume_24h"], 13);
         assert_eq!(frame["trades_24h"], 3);
+    }
+
+    #[test]
+    fn trigger_order_updates_carry_the_trigger_price_and_fired_order() {
+        let payload = json!({
+            "order_id": "trg_1", "client_order_id": "c", "user_id": "u", "ticker": "SXF-A", "status": "TRIGGER_FIRED",
+            "previous_status": "TRIGGER_FIRING", "price_ticks": 0, "count": 3, "filled_count": 0, "cancelled_count": 0,
+            "expired_count": 0, "avg_fill_price_ticks": 0, "reject_code": "", "trigger_price_ticks": 420,
+            "fired_order_id": "ord_9", "updated_at": "2026-11-12T20:10:00.000Z"
+        });
+        let frame = order_update_frame(&payload);
+        assert_eq!(frame["status"], "TRIGGER_FIRED");
+        assert_eq!(frame["trigger_price_ticks"], 420);
+        assert_eq!(frame["fired_order_id"], "ord_9");
+        assert!(frame.get("user_id").is_none(), "the user id never leaves the gateway");
+        // Ordinary orders keep their exact shape.
+        let plain = order_update_frame(&json!({"order_id": "ord_1", "status": "OPEN", "count": 1}));
+        assert!(plain.get("trigger_price_ticks").is_none());
     }
 }

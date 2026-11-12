@@ -143,6 +143,15 @@ impl OrderRouterService {
 
     /// Cancels every working order of a user as a system action. Returns `(cancelled, failed)`.
     pub(crate) async fn cancel_all_for_user(&self, user_id: &str) -> Result<(usize, usize), Status> {
+        // Pending trigger orders (stops, take-profits) are working orders too: a user who has
+        // gone dark must not have one fire later. They are database rows, not engine orders.
+        if let Err(error) = sqlx::query("UPDATE orders.trigger_orders SET status = 'CANCELLED', updated_at = now() WHERE user_id = $1 AND status = 'PENDING'")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+        {
+            tracing::warn!(%error, user_id, "could not cancel pending trigger orders");
+        }
         let order_ids: Vec<String> = sqlx::query_scalar("SELECT order_id FROM orders.orders WHERE user_id = $1 AND status IN ('OPEN', 'PARTIAL') ORDER BY created_at")
             .bind(user_id)
             .fetch_all(&self.pool)

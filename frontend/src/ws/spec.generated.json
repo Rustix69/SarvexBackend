@@ -1025,9 +1025,14 @@
             "FILLED",
             "CANCELLED",
             "REJECTED",
-            "EXPIRED"
+            "EXPIRED",
+            "TRIGGER_PENDING",
+            "TRIGGER_FIRED",
+            "TRIGGER_CANCELLED",
+            "TRIGGER_REJECTED",
+            "TRIGGER_EXPIRED"
           ],
-          "description": "",
+          "description": "TRIGGER_* statuses are stop and take-profit orders. TRIGGER_FIRED means a normal order was placed; fired_order_id is its id.",
           "required": false
         },
         {
@@ -1082,6 +1087,21 @@
           "name": "reject_code",
           "type": "string",
           "description": "",
+          "required": false
+        },
+        {
+          "name": "trigger_price_ticks",
+          "type": "integer",
+          "description": "Only on trigger orders: the price that arms the order",
+          "required": false
+        },
+        {
+          "name": "fired_order_id",
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Only on trigger orders: the order placed when it fired",
           "required": false
         },
         {

@@ -121,6 +121,14 @@ async fn cancel_many(state: &AppState, user_id: &str, order_ids: &[String]) -> (
     let mut cancelled = Vec::new();
     let mut failed = Vec::new();
     for order_id in order_ids {
+        if crate::triggers::is_trigger_id(order_id) {
+            match crate::triggers::cancel_trigger(&state.pool, user_id, order_id).await {
+                Ok(Ok(_)) => cancelled.push(order_id.clone()),
+                Ok(Err((code, reason, _))) => failed.push(json!({"order_id": order_id, "reject_code": code, "reject_reason": reason})),
+                Err(response) => failed.push(json!({"order_id": order_id, "reject_code": "NOT_FOUND", "reject_reason": format!("HTTP {}", response.status().as_u16())})),
+            }
+            continue;
+        }
         match rpc(state.orders.clone().cancel_order(CancelOrderRequest {
             user_id: user_id.to_owned(),
             order_id: order_id.clone(),
@@ -531,9 +539,10 @@ pub(crate) async fn amend_order(
             count: remaining_target,
             tif: tif_name(existing.tif).to_owned(),
             post_only: existing.post_only,
-            reduce_only: existing.reduce_only,
+            reduce_only: Some(existing.reduce_only),
             stp: stp_name(existing.stp).to_owned(),
             expires_at,
+            trigger_price_ticks: None,
         };
         let replace_key = format!("{idempotency_key}:replace");
         let (mut value, status) = match execute_order(state_ref, &user_id, &key, replacement, &replace_key).await {
@@ -723,7 +732,9 @@ pub(crate) async fn cancel_all(
         let ticker = input.ticker.clone().unwrap_or_default();
         let orders = working_orders(state_ref, &user_id, ticker.trim()).await.map_err(grpc_error)?;
         let ids: Vec<String> = orders.into_iter().map(|order| order.order_id).collect();
-        let (cancelled, failed) = cancel_many(state_ref, &user_id, &ids).await;
+        let (mut cancelled, failed) = cancel_many(state_ref, &user_id, &ids).await;
+        // Pending trigger orders are working orders too.
+        cancelled.extend(crate::triggers::cancel_user_triggers(&state_ref.pool, &user_id, ticker.trim()).await?);
         Ok((json!({"ticker": input.ticker, "cancelled": cancelled, "failed": failed}), StatusCode::OK))
     })
     .await
@@ -802,9 +813,10 @@ pub(crate) async fn close_position(
             count,
             tif: if input.price_ticks.is_some() { "GTC".to_owned() } else { "IOC".to_owned() },
             post_only: false,
-            reduce_only: true,
+            reduce_only: Some(true),
             stp: String::new(),
             expires_at: None,
+            trigger_price_ticks: None,
         };
         let (mut value, status) = execute_order(state_ref, &user_id, &key, order, &format!("{idempotency_key}:close")).await?;
         value["position_before"] = position_json(&position);
