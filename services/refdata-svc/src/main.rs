@@ -9,9 +9,10 @@ use sarvex_contracts::sarvex::v1::{
     ListSeriesResponse, Series, TransitionStateRequest, UpsertContractRequest,
 };
 use sarvex_db::connect;
+use sarvex_me_client::{MeCoreClient, MeCoreError};
 use serde_json::Value as JsonValue;
 use sqlx::{postgres::PgPool, QueryBuilder, Row};
-use std::{env, net::SocketAddr};
+use std::{env, net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
 use tonic::{transport::Server, Request, Response, Status};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
@@ -24,6 +25,7 @@ struct AppState {
 #[derive(Clone)]
 struct RefDataService {
     pool: PgPool,
+    me: MeCoreClient,
 }
 
 #[tokio::main]
@@ -39,7 +41,27 @@ async fn main() -> Result<()> {
     let http_port = env::var("HTTP_PORT").unwrap_or_else(|_| "8080".to_owned());
     let grpc_addr: SocketAddr = format!("0.0.0.0:{grpc_port}").parse()?;
     let http_addr: SocketAddr = format!("0.0.0.0:{http_port}").parse()?;
-    let grpc_service = RefDataService { pool: pool.clone() };
+    let me_addr = env::var("ME_CORE_ADDR").unwrap_or_else(|_| "http://127.0.0.1:50054".to_owned());
+    let me_timeout_ms = env::var("ME_CORE_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(3000);
+    let me = MeCoreClient::connect_lazy(me_addr, Duration::from_millis(me_timeout_ms))
+        .context("invalid ME_CORE_ADDR")?;
+    let reconcile_secs = env::var("CLOSE_RECONCILE_INTERVAL_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(30)
+        .max(1);
+    let grpc_service = RefDataService {
+        pool: pool.clone(),
+        me: me.clone(),
+    };
+    tokio::spawn(run_close_reconciler(
+        pool.clone(),
+        me,
+        Duration::from_secs(reconcile_secs),
+    ));
     let http_state = AppState { pool };
 
     let http = tokio::spawn(async move { run_http(http_addr, http_state).await });
@@ -89,6 +111,85 @@ async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "status": "not_ready", "error": error.to_string() })),
         ),
+    }
+}
+
+/// What to do with the matching engine's answer to `CloseBook`.
+#[derive(Debug, PartialEq, Eq)]
+enum CloseOutcome {
+    /// The book was closed now; this is its exact closing sequence.
+    Closed(i64),
+    /// The book was already closed (for example by an earlier attempt whose
+    /// result was lost); the exact sequence is unknown, so use the engine's
+    /// current sequence, which is never lower and so is the safe bound.
+    AlreadyClosed,
+    /// The engine has no book for this ticker; nothing to record.
+    NoBook,
+}
+
+fn classify_close_error(error: &MeCoreError) -> Option<CloseOutcome> {
+    match error {
+        MeCoreError::Status(status) if status.code() == tonic::Code::NotFound => {
+            match status.message() {
+                "BOOK_ALREADY_CLOSED" => Some(CloseOutcome::AlreadyClosed),
+                "BOOK_NOT_FOUND" => Some(CloseOutcome::NoBook),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Closes the contract's book in me-core and stores `close_global_seq`.
+/// Settlement refuses to run until this value exists.
+async fn record_close_seq(pool: &PgPool, me: &MeCoreClient, ticker: &str) -> Result<()> {
+    let seq = match me.close_book(ticker).await {
+        Ok(response) => CloseOutcome::Closed(response.close_global_seq as i64),
+        Err(error) => classify_close_error(&error).ok_or_else(|| anyhow::anyhow!("{error}"))?,
+    };
+    let seq = match seq {
+        CloseOutcome::Closed(seq) => seq,
+        CloseOutcome::AlreadyClosed => {
+            let snapshot = me
+                .get_book_snapshot(ticker, 1)
+                .await
+                .map_err(|error| anyhow::anyhow!("snapshot after already-closed book: {error}"))?;
+            tracing::warn!(ticker, seq = snapshot.seq, "book was already closed; recording the engine's current sequence as the close bound");
+            snapshot.seq as i64
+        }
+        CloseOutcome::NoBook => {
+            tracing::warn!(ticker, "no book in the matching engine; nothing to record");
+            return Ok(());
+        }
+    };
+    sqlx::query("UPDATE refdata.contracts SET close_global_seq = $2, updated_at = now() WHERE ticker = $1 AND COALESCE(close_global_seq, 0) = 0")
+        .bind(ticker)
+        .bind(seq)
+        .execute(pool)
+        .await?;
+    tracing::info!(ticker, close_global_seq = seq, "recorded close sequence");
+    Ok(())
+}
+
+/// Contracts can be closed by SQL (the expiry cron) or by `TransitionState`.
+/// Either way this loop makes sure the book is closed and the sequence stored.
+async fn run_close_reconciler(pool: PgPool, me: MeCoreClient, every: Duration) {
+    loop {
+        match sqlx::query("SELECT ticker FROM refdata.contracts WHERE state::text IN ('CLOSED','RESOLVING') AND COALESCE(close_global_seq, 0) = 0 ORDER BY ticker LIMIT 100")
+            .fetch_all(&pool)
+            .await
+        {
+            Ok(rows) => {
+                for row in rows {
+                    let ticker: String = row.get(0);
+                    if let Err(error) = record_close_seq(&pool, &me, &ticker).await {
+                        tracing::warn!(ticker = %ticker, error = %error, "close sequence reconcile failed; will retry");
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(error = %error, "close reconciler query failed"),
+        }
+        tokio::time::sleep(every).await;
     }
 }
 
@@ -328,6 +429,12 @@ impl RefData for RefDataService {
         sqlx::query("INSERT INTO refdata.contract_state_history (ticker, old_state, new_state, reason, changed_by) VALUES ($1, $2::refdata.contract_state, $3::refdata.contract_state, $4, 'refdata-svc')")
             .bind(&request.ticker).bind(old).bind(new_state).bind(request.reason).execute(&mut *tx).await.map_err(internal)?;
         tx.commit().await.map_err(internal)?;
+        if new_state == "CLOSED" {
+            // Best effort: the reconciler retries until the sequence is recorded.
+            if let Err(error) = record_close_seq(&self.pool, &self.me, &request.ticker).await {
+                tracing::warn!(ticker = %request.ticker, error = %error, "close sequence not recorded yet; reconciler will retry");
+            }
+        }
         Ok(Response::new(()))
     }
 
@@ -611,4 +718,27 @@ fn init_tracing() {
 
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+
+    fn not_found(message: &str) -> MeCoreError {
+        MeCoreError::Status(Box::new(tonic::Status::not_found(message)))
+    }
+
+    #[test]
+    fn classifies_engine_answers() {
+        assert_eq!(
+            classify_close_error(&not_found("BOOK_ALREADY_CLOSED")),
+            Some(CloseOutcome::AlreadyClosed)
+        );
+        assert_eq!(
+            classify_close_error(&not_found("BOOK_NOT_FOUND")),
+            Some(CloseOutcome::NoBook)
+        );
+        assert_eq!(classify_close_error(&not_found("OTHER")), None);
+        assert_eq!(classify_close_error(&MeCoreError::OutcomeUnknown), None);
+    }
 }
