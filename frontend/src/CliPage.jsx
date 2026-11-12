@@ -91,6 +91,16 @@ const COMMANDS = [
     ].join('\n'),
   },
   {
+    title: 'Stops and take-profits (futures only)',
+    code: [
+      'sarvaex orders place SXF-USCPIYOY-26SEP --side long --action sell --count 2 --type stop-market --trigger-price 4.20',
+      'sarvaex orders place SXF-USCPIYOY-26SEP --side long --action sell --count 2 --type take-profit-limit --trigger-price 4.60 --price 4.55',
+      'sarvaex orders list --status trigger-pending        # what is waiting to fire',
+      'sarvaex orders cancel trg_...                       # remove one',
+    ].join('\n'),
+    note: 'The exchange places the order for you when the last trade price reaches the trigger. These only reduce a position unless you add --allow-open, and a trigger the market has already reached is refused.',
+  },
+  {
     title: 'Know where you stand',
     code: [
       'sarvaex account activity --types fill,order         # fills, orders, settlements and cash in one feed',
@@ -232,11 +242,12 @@ export default function CliPage() {
 
       <section className="cli-section">
         <h2>Everything the CLI can do</h2>
-        <p>These need CLI version 0.2.0 or newer (check with <code>sarvaex --version</code>). Every command takes <code>--json</code>, and a batch file is a JSON array such as <code>{'[{"ticker":"SX-A","side":"yes","action":"buy","price":"0.48","count":5}]'}</code>.</p>
+        <p>These need CLI version 0.3.0 or newer (check with <code>sarvaex --version</code>). Every command takes <code>--json</code>, and a batch file is a JSON array such as <code>{'[{"ticker":"SX-A","side":"yes","action":"buy","price":"0.48","count":5}]'}</code>.</p>
         {COMMANDS.map((group) => (
           <div key={group.title}>
             <h3 className="cli-sub">{group.title}</h3>
             <CopyBlock code={group.code} label={`Copy ${group.title} commands`} />
+            {group.note ? <p className="cli-note">{group.note}</p> : null}
           </div>
         ))}
       </section>
