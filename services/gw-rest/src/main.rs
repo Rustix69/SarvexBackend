@@ -46,6 +46,7 @@ use tonic::{
 };
 mod expansion;
 mod rate_limit;
+mod triggers;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use uuid::Uuid;
 
@@ -132,11 +133,20 @@ struct OrderInput {
     tif: String,
     #[serde(default)]
     post_only: bool,
-    #[serde(default)]
-    reduce_only: bool,
+    /// Absent means the type's default: false for ordinary orders, true for trigger orders.
+    /// Serialised as a plain boolean so the request body hash of a retried order is stable.
+    #[serde(default, serialize_with = "serialize_reduce_only")]
+    reduce_only: Option<bool>,
     #[serde(default)]
     stp: String,
     expires_at: Option<String>,
+    /// Price that arms a trigger order (STOP_MARKET, STOP_LIMIT, TAKE_PROFIT, TAKE_PROFIT_LIMIT).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trigger_price_ticks: Option<i64>,
+}
+
+fn serialize_reduce_only<S: serde::Serializer>(value: &Option<bool>, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(value.unwrap_or(false))
 }
 #[derive(Debug, Deserialize, Serialize)]
 struct DepositInput {
@@ -243,6 +253,7 @@ async fn main() -> anyhow::Result<()> {
             Duration::from_secs(2),
         )?,
     };
+    tokio::spawn(triggers::run_trigger_engine(state.clone()));
     let port = env::var("HTTP_PORT").unwrap_or_else(|_| "18080".to_owned());
     let addr: SocketAddr = format!("0.0.0.0:{port}").parse()?;
     let app = Router::new()
@@ -1340,6 +1351,13 @@ pub(crate) async fn execute_order(
 ) -> Result<(Value, StatusCode), Response> {
     // Nothing new is accepted unless the exchange is OPEN (the router enforces this too).
     expansion::exchange_gate(&state.pool, sarvex_domain::exchange::ExchangeOp::NewOrder).await?;
+    {
+        let requested = input.order_type.as_deref().or(input.type_alias.as_deref()).unwrap_or("LIMIT");
+        if triggers::is_trigger_type(requested) {
+            let order_type = requested.to_owned();
+            return triggers::place_trigger(state, user_id, key, input, &order_type).await;
+        }
+    }
     if input.client_order_id.len() > 128 {
         return Err(error_response(
             StatusCode::BAD_REQUEST,
@@ -1518,7 +1536,7 @@ pub(crate) async fn execute_order(
             tif_value(&input.tif)
         },
         post_only: input.post_only && !market,
-        reduce_only: input.reduce_only,
+        reduce_only: input.reduce_only.unwrap_or(false),
         stp: stp_value(&input.stp),
         expires_at,
         idempotency_key: idempotency_key.to_owned(),
@@ -1622,6 +1640,13 @@ async fn list_orders(
         Ok(value) => value,
         Err(response) => return response,
     };
+    if let Some(db_status) = query.status.as_deref().and_then(triggers::trigger_status_filter) {
+        let limit = i64::from(query.limit.unwrap_or(100).clamp(1, 500));
+        return match triggers::list_triggers(&state.pool, &user_id, query.ticker.as_deref().unwrap_or(""), db_status, limit).await {
+            Ok(orders) => Json(json!({"orders": orders, "next_cursor": ""})).into_response(),
+            Err(response) => response,
+        };
+    }
     let status = match query.status.as_deref() {
         Some(value) => match order_status_value(value) {
             Some(value) => value,
@@ -1651,6 +1676,13 @@ async fn get_order(
         Ok(value) => value,
         Err(response) => return response,
     };
+    if triggers::is_trigger_id(&order_id) {
+        return match triggers::get_trigger(&state.pool, &user_id, &order_id).await {
+            Ok(Some(order)) => Json(order).into_response(),
+            Ok(None) => error_response(StatusCode::NOT_FOUND, "NOT_FOUND", "order not found"),
+            Err(response) => response,
+        };
+    }
     let mut client = state.orders;
     match rpc(client.get_order(GetOrderRequest {
         user_id,
@@ -1697,8 +1729,18 @@ async fn cancel_order(
         return response;
     }
     let outcome = async {
-    let mut client = state.orders;
-    let value = match rpc(client.cancel_order(CancelOrderRequest {
+    let value = if triggers::is_trigger_id(&order_id) {
+        match triggers::cancel_trigger(&state.pool, &user_id, &order_id).await {
+            Ok(Ok(order)) => json!({"order": order, "reject_code": "", "reject_reason": ""}),
+            Ok(Err((code, reason, order))) => {
+                let value = json!({"order": order, "reject_code": code, "reject_reason": reason});
+                return (StatusCode::BAD_REQUEST, Json(value)).into_response();
+            }
+            Err(response) => return response,
+        }
+    } else {
+    let mut client = state.orders.clone();
+    match rpc(client.cancel_order(CancelOrderRequest {
         user_id: user_id.clone(),
         order_id,
         client_order_id: String::new(),
@@ -1709,6 +1751,7 @@ async fn cancel_order(
             json!({"order":response.order.as_ref().map(order_json),"reject_code":response.reject_code,"reject_reason":response.reject_reason})
         }
         Err(error) => return grpc_error(error),
+    }
     };
     if let Err(response) = store_idempotency(
         &state.pool,
