@@ -527,12 +527,13 @@ The accepted request fields are:
 | `ticker` | string | yes | Open contract ticker |
 | `side` | string | yes | Binary: `YES`/`NO`; futures: `LONG`/`SHORT` |
 | `action` | string | yes | `BUY` or `SELL` |
-| `order_type` | string | no | `LIMIT` or `MARKET`; `type` is accepted as an alias |
+| `order_type` | string | no | `LIMIT` or `MARKET`; `type` is accepted as an alias. Futures also accept the trigger types `STOP_MARKET`, `STOP_LIMIT`, `TAKE_PROFIT`, `TAKE_PROFIT_LIMIT` (see Trigger orders) |
 | `price_ticks` | integer | limit | Positive, tick-aligned limit price, in the `side`'s own terms: `NO` at `40` pays 40¢ per NO contract (it rests on the book as a YES ask at 60¢) |
 | `count` | integer | yes | Positive contract quantity |
 | `tif` | string | no | `GTC`, `IOC`, or `FOK`; default is `GTC` |
 | `post_only` | boolean | no | Reject/cancel if the order would immediately take liquidity |
-| `reduce_only` | boolean | no | Restrict the order to reducing an existing position |
+| `reduce_only` | boolean | no | Restrict the order to reducing an existing position. Default `false`; for trigger orders the default is `true` |
+| `trigger_price_ticks` | integer | trigger types | The last trade price that arms a trigger order (see Trigger orders) |
 | `stp` | string | no | `TAKER_AT_CROSS`, `MAKER`, or `UNSPECIFIED` |
 | `expires_at` | timestamp/null | no | RFC 3339 expiry for supported order lifecycles |
 
@@ -1061,6 +1062,66 @@ what `POST /v1/orders` would have returned for that order.
 sells the side held with a reduce-only order: a market IOC by default, a GTC limit when
 `price_ticks` is given. Returns the order response plus `position_before` and `closing`.
 `400 NO_POSITION` when flat.
+
+### Trigger orders (futures)
+
+A stop or take-profit that waits for the market. It reserves nothing and does not touch the
+book; when the last trade price reaches the trigger, the exchange places an ordinary order for
+you. Futures only: on a binary contract the answer is `400 TRIGGER_NOT_SUPPORTED`.
+
+Place one with `POST /v1/orders` and an `order_type` of:
+
+| `order_type` | When it fires | What it places | Needs |
+|---|---|---|---|
+| `STOP_MARKET` | price moves **against** the position to the trigger | market order (IOC) | `trigger_price_ticks` |
+| `STOP_LIMIT` | same | limit order at `price_ticks` | `trigger_price_ticks`, `price_ticks` |
+| `TAKE_PROFIT` | price moves **in favour** to the trigger | market order (IOC) | `trigger_price_ticks` |
+| `TAKE_PROFIT_LIMIT` | same | limit order at `price_ticks` | `trigger_price_ticks`, `price_ticks` |
+
+Which way "against" is follows the order you place. Closing a long (`LONG` + `SELL`, or `SHORT` +
+`BUY`): a stop fires when the last price is **at or below** the trigger, a take-profit when it is
+**at or above**. Closing a short is the mirror image. The stored direction is returned as
+`trigger_direction` (`LTE` or `GTE`).
+
+```json
+{ "client_order_id": "stop-1", "ticker": "SXF-USCPIYOY-26SEP", "side": "LONG", "action": "SELL",
+  "order_type": "STOP_MARKET", "trigger_price_ticks": 420, "count": 5 }
+```
+
+The answer is an order with an id starting `trg_` and `status: "TRIGGER_PENDING"`:
+
+```json
+{ "order": { "order_id": "trg_9f2c…", "status": "TRIGGER_PENDING", "order_type": "STOP_MARKET",
+             "trigger_price_ticks": 420, "trigger_direction": "LTE", "reduce_only": true, "count": 5 },
+  "fills": [], "reject_code": "", "reject_reason": "" }
+```
+
+Rules:
+
+- **Reduce-only by default.** A trigger protects a position, so it can only reduce one unless you
+  send `reduce_only: false`.
+- **A trigger already reached is refused** with `400 TRIGGER_ALREADY_CROSSED` (a sell stop above the
+  market would fire at once). It fires only when the price moves to it.
+- **Limits:** at most 50 pending triggers per account and 20 per market
+  (`429 TRIGGER_LIMIT_EXCEEDED`). Per-key limits apply when it is placed and again when it fires.
+- **Price source:** the last trade price, checked about twice a second. A trigger crossed while the
+  gateway was down fires as soon as it is back. Market triggers use the same protection price as a
+  market order, so they cannot sweep the book, but they can fill away from the trigger price in a
+  fast or thin market.
+- **Firing:** the exchange submits an order with the id `trg-…` and your key's limits. The trigger
+  becomes `TRIGGER_FIRED` with `fired_order_id` set. If that order is refused (no funds, position
+  limit, exchange paused) the trigger becomes `TRIGGER_REJECTED` with `reject_code`. An empty book or
+  a paused exchange is retried for up to 60 seconds first.
+- **Ending a trigger:** `expires_at` (optional) makes it `TRIGGER_EXPIRED`. It is cancelled
+  (`TRIGGER_CANCELLED`) by `POST /v1/orders/{trg_…}/cancel`, `cancel-all`, `cancel-batch`, the dead
+  man's switch, or by its contract leaving `OPEN` (`reject_code: MARKET_NOT_OPEN`). Cancelling a
+  trigger never touches your position.
+
+Statuses: `TRIGGER_PENDING`, `TRIGGER_FIRED`, `TRIGGER_CANCELLED`, `TRIGGER_REJECTED`,
+`TRIGGER_EXPIRED`. List them with `GET /v1/orders?status=TRIGGER_PENDING` (any of the statuses
+works; they do not appear in other order lists), fetch one with `GET /v1/orders/{trg_…}`. The
+`orders` WebSocket channel sends an `order_update` for each change, with `trigger_price_ticks` and
+`fired_order_id`.
 
 ### Dead man's switch
 

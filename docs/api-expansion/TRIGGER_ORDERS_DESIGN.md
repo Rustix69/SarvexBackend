@@ -1,6 +1,6 @@
 # Trigger orders for futures — design (Phase C)
 
-Status: design for review. Nothing here is built yet. Scope decision from the plan (10 Nov 2026):
+Status: **built and deployed** (migration `000027`, gw-rest engine, CLI/SDK/MCP in CLI 0.3.0). Scope decision from the plan (10 Nov 2026):
 **futures only** (`SCALAR` contracts, sides LONG/SHORT). Binary contracts answer
 `400 TRIGGER_NOT_SUPPORTED`.
 
@@ -55,6 +55,9 @@ trigger, a trigger crossed while the gateway was down fires on the first tick af
 `client_order_id = 'trg-<trigger_id>'` and idempotency key `trigger:<trigger_id>`; if the process
 dies between "FIRING" and "FIRED", the retry replays the same order instead of placing a second.
 A trigger stuck in FIRING for more than 60 s is retried.
+
+**D5a. A trigger already reached is refused** at placement with `400 TRIGGER_ALREADY_CROSSED`,
+because it would otherwise fire on the next tick. A market with no trades yet accepts any trigger.
 
 **D6. Failure is explicit.** If the fired order is rejected (no funds, position limit, exchange
 not OPEN, no quote for a market order) the trigger becomes `REJECTED` with the reject code, and
