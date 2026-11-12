@@ -79,11 +79,63 @@ const EXIT_CODES = [
   ['7', 'blocked by a local safety guard'],
 ]
 
+const COMMANDS = [
+  {
+    title: 'Trade',
+    code: [
+      'sarvaex orders amend ORDER_ID --price 0.52          # in place when possible, otherwise cancel and replace',
+      'sarvaex orders batch orders.json                    # 1-20 orders from a JSON file (or - for stdin)',
+      'sarvaex orders cancel-batch ID ID ...               # up to 50 orders in one call',
+      'sarvaex orders cancel-all --ticker SX-FEDDEC-26OCT-H25',
+      'sarvaex positions close SX-FEDDEC-26OCT-H25         # reduce-only; add --price for a limit order',
+    ].join('\n'),
+  },
+  {
+    title: 'Know where you stand',
+    code: [
+      'sarvaex account activity --types fill,order         # fills, orders, settlements and cash in one feed',
+      'sarvaex account fees                                # your 30-day volume and the fees you paid',
+      'sarvaex account settlements                         # payouts from settled markets',
+    ].join('\n'),
+  },
+  {
+    title: 'Market data',
+    code: [
+      'sarvaex markets stats SX-A SX-B                     # last price, 24h volume, best bid and ask',
+      'sarvaex markets candles SX-A --interval 1h --limit 24',
+      'sarvaex markets trades SX-A --from 2026-11-10T00:00:00Z',
+      'sarvaex markets books SX-A SX-B --depth 5           # several books in one call',
+    ].join('\n'),
+  },
+  {
+    title: 'Is the exchange open?',
+    code: [
+      'sarvaex exchange status                             # OPEN, CANCEL_ONLY or CLOSED, and any maintenance window',
+      'sarvaex exchange schedule                           # what closes in the next 7 days',
+      'sarvaex exchange fees                               # taker fee and maker incentive',
+    ].join('\n'),
+  },
+  {
+    title: 'Live streams',
+    code: [
+      'sarvaex stream --orders --exchange --lifecycle      # your order updates, exchange mode, markets opening and closing',
+      'sarvaex stream SX-A --ticker-stats --candles 1m     # live statistics and candles',
+    ].join('\n'),
+  },
+]
+
+const SAFETY_EXTRAS = [
+  ['sarvaex account cancel-after set 60', 'Dead man’s switch. If 60 seconds pass without a refresh, every working order is cancelled. Placing an order refreshes it. Turn it off with `off`.'],
+  ['sarvaex auth keys create --name bot --max-order-count 20 --max-order-notional-usdc 50 --allow-ticker SX-A', 'A key the exchange itself holds to a limit. Anything beyond it is refused with KEY_LIMIT_EXCEEDED, even if the agent tries.'],
+]
+
 const TOOLS = [
   'list_markets', 'search_markets', 'get_market', 'get_orderbook', 'get_recent_fills', 'get_open_interest',
   'get_event', 'get_resolution', 'get_settlement', 'get_balance', 'get_account_risk', 'get_account_margin',
   'list_positions', 'get_fill_history', 'get_ledger_history', 'list_orders', 'get_order', 'place_order',
   'cancel_order', 'cancel_all_orders', 'preview_margin', 'credit_demo_funds', 'get_trading_rules',
+  'get_exchange_status', 'get_fee_schedule', 'get_market_stats', 'get_candles', 'get_account_activity',
+  'amend_order', 'cancel_orders', 'close_position', 'set_cancel_after',
 ]
 
 function CopyBlock({ code, label }) {
@@ -179,6 +231,17 @@ export default function CliPage() {
       </section>
 
       <section className="cli-section">
+        <h2>Everything the CLI can do</h2>
+        <p>These need CLI version 0.2.0 or newer (check with <code>sarvaex --version</code>). Every command takes <code>--json</code>, and a batch file is a JSON array such as <code>{'[{"ticker":"SX-A","side":"yes","action":"buy","price":"0.48","count":5}]'}</code>.</p>
+        {COMMANDS.map((group) => (
+          <div key={group.title}>
+            <h3 className="cli-sub">{group.title}</h3>
+            <CopyBlock code={group.code} label={`Copy ${group.title} commands`} />
+          </div>
+        ))}
+      </section>
+
+      <section className="cli-section">
         <h2>Connect an AI agent</h2>
         <p>Your agent runs <code>sarvaex</code> on your own computer, using your API key. Run <code>sarvaex mcp config claude-desktop --with-key</code> (or <code>claude-code</code>, <code>cursor</code>, <code>windsurf</code>) to print these settings with your real key filled in.</p>
         <Tabs items={AGENTS} value={agent} onChange={setAgent} label="Agent" />
@@ -204,6 +267,18 @@ export default function CliPage() {
         <div className="cli-table">
           {GUARDS.map(([name, text]) => (
             <div className="cli-row" key={name}><code>{name}</code><span>{text}</span></div>
+          ))}
+        </div>
+        <h3 className="cli-sub">More ways to limit an agent</h3>
+        <div className="cli-steps">
+          {SAFETY_EXTRAS.map(([code, text]) => (
+            <div className="cli-step" key={code}>
+              <span className="cli-step-n">+</span>
+              <div>
+                <p>{text}</p>
+                <CopyBlock code={code} />
+              </div>
+            </div>
           ))}
         </div>
         <p className="cli-note">The agent can also place real orders with your funds when trading is not blocked. A market past its close time that is still waiting to be settled is marked <code>EXPIRED</code>, and the CLI refuses to trade it.</p>
