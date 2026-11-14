@@ -2060,6 +2060,7 @@ html, html body, .sarvex-shell, #root { background: #000 !important; }
 .api-method.post { background: rgba(217,138,150,.12); color: #d98a96; }
 .api-method.delete { background: rgba(200,169,106,.13); color: #c8a96a; }
 .api-method.patch { background: rgba(130,166,214,.13); color: #8fb0e0; }
+.api-method.put { background: rgba(214,170,120,.13); color: #dcb07c; }
 .api-docs-page .primary-btn, .api-docs-page button.run, .api-docs-page .api-run { background: #7fd6a4 !important; color: #0a0a0a !important; }
 
 .dashboard-page .smc-cat, .dashboard-page .bmc-cat, .dashboard-page .featured-category { display: inline-flex; align-items: center; gap: 8px; }

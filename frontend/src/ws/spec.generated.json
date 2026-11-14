@@ -390,6 +390,40 @@
       }
     },
     {
+      "key": "subscribe_notifications",
+      "name": "notifications",
+      "title": "Subscribe account notifications",
+      "summary": "Things that happened to your account, as they happen (authenticated)",
+      "description": "Requires authentication. The server sends a `notification` for each event on your account: a stop or take-profit fired or was rejected, the dead man's switch cancelled orders, a limit was lowered, an API key was created or revoked. Order and fill updates are not notifications; use the `orders` channel for those. The same notifications can be listed over REST (`GET /v1/account/notifications`).\n",
+      "direction": "send",
+      "private": true,
+      "fields": [
+        {
+          "name": "op",
+          "type": "string",
+          "enum": [
+            "subscribe",
+            "unsubscribe"
+          ],
+          "description": "",
+          "required": true
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "enum": [
+            "notifications"
+          ],
+          "description": "Account notifications channel",
+          "required": true
+        }
+      ],
+      "example": {
+        "op": "subscribe",
+        "channel": "notifications"
+      }
+    },
+    {
       "key": "cancel_on_disconnect",
       "name": "cancel_on_disconnect",
       "title": "Cancel on disconnect",
@@ -1493,6 +1527,89 @@
         "maintenance_starts_at": null,
         "maintenance_ends_at": null,
         "ts": "2026-11-10T02:38:06.569Z"
+      }
+    },
+    {
+      "key": "notification",
+      "name": "notification",
+      "title": "Account notification",
+      "summary": "Something happened to your account",
+      "description": "",
+      "direction": "receive",
+      "private": true,
+      "fields": [
+        {
+          "name": "type",
+          "type": "string",
+          "enum": [
+            "notification"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "notification_id",
+          "type": "integer",
+          "description": "Increases with time; use it to page the REST list",
+          "required": false
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "enum": [
+            "TRIGGER_FIRED",
+            "TRIGGER_REJECTED",
+            "TRIGGER_EXPIRED",
+            "TRIGGER_CANCELLED",
+            "CANCEL_AFTER_FIRED",
+            "LIMITS_TIGHTENED",
+            "API_KEY_CREATED",
+            "API_KEY_REVOKED"
+          ],
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "description": "",
+          "required": false
+        },
+        {
+          "name": "data",
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Details for the kind (for example fired_order_id, reject_code, changed). Left out of the push when very large; the REST list has it.",
+          "required": false
+        },
+        {
+          "name": "created_at",
+          "type": "string",
+          "format": "date-time",
+          "description": "",
+          "required": false
+        }
+      ],
+      "example": {
+        "type": "notification",
+        "notification_id": 41,
+        "kind": "TRIGGER_FIRED",
+        "title": "Trigger fired",
+        "message": "Your trigger on SXF-USCPIYOY-26SEP fired and order ord_123 was placed.",
+        "data": {
+          "trigger_id": "trg_9f2c",
+          "ticker": "SXF-USCPIYOY-26SEP",
+          "fired_order_id": "ord_123"
+        },
+        "created_at": "2026-11-14T20:10:00.000Z"
       }
     },
     {

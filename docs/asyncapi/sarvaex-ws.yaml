@@ -195,6 +195,26 @@ channels:
         examples:
           - name: subscribe
             payload: { op: subscribe, channel: exchange }
+      subscribe_notifications:
+        name: notifications
+        title: Subscribe account notifications
+        summary: Things that happened to your account, as they happen (authenticated)
+        description: >
+          Requires authentication. The server sends a `notification` for each event on your account:
+          a stop or take-profit fired or was rejected, the dead man's switch cancelled orders, a limit
+          was lowered, an API key was created or revoked. Order and fill updates are not notifications;
+          use the `orders` channel for those. The same notifications can be listed over REST
+          (`GET /v1/account/notifications`).
+        payload:
+          type: object
+          required: [op, channel]
+          properties:
+            op: { type: string, enum: [subscribe, unsubscribe] }
+            channel: { type: string, enum: [notifications], description: Account notifications channel }
+        x-private: true
+        examples:
+          - name: subscribe
+            payload: { op: subscribe, channel: notifications }
       cancel_on_disconnect:
         name: cancel_on_disconnect
         title: Cancel on disconnect
@@ -472,6 +492,26 @@ channels:
         examples:
           - name: halt
             payload: { type: exchange_status, mode: CANCEL_ONLY, configured_mode: CANCEL_ONLY, trading_active: false, in_maintenance: false, message: matching engine upgrade, maintenance_starts_at: null, maintenance_ends_at: null, ts: "2026-11-10T02:38:06.569Z" }
+      notification:
+        name: notification
+        title: Account notification
+        summary: Something happened to your account
+        payload:
+          type: object
+          properties:
+            type: { type: string, enum: [notification] }
+            notification_id: { type: integer, description: Increases with time; use it to page the REST list }
+            kind: { type: string, enum: [TRIGGER_FIRED, TRIGGER_REJECTED, TRIGGER_EXPIRED, TRIGGER_CANCELLED, CANCEL_AFTER_FIRED, LIMITS_TIGHTENED, API_KEY_CREATED, API_KEY_REVOKED] }
+            title: { type: string }
+            message: { type: string }
+            data: { type: [object, 'null'], description: 'Details for the kind (for example fired_order_id, reject_code, changed). Left out of the push when very large; the REST list has it.' }
+            created_at: { type: string, format: date-time }
+        x-private: true
+        examples:
+          - name: trigger_fired
+            payload: { type: notification, notification_id: 41, kind: TRIGGER_FIRED, title: Trigger fired, message: "Your trigger on SXF-USCPIYOY-26SEP fired and order ord_123 was placed.", data: { trigger_id: trg_9f2c, ticker: SXF-USCPIYOY-26SEP, fired_order_id: ord_123 }, created_at: "2026-11-14T20:10:00.000Z" }
+          - name: limits_tightened
+            payload: { type: notification, notification_id: 42, kind: LIMITS_TIGHTENED, title: Account limits tightened, message: 1 account limit(s) were lowered., data: { changed: [{ field: max_order_size_micro_usdc, from: 10000000000, to: 5000000000 }] }, created_at: "2026-11-14T20:12:00.000Z" }
       cancel_on_disconnect_ack:
         name: cancel_on_disconnect
         title: Cancel on disconnect set
@@ -534,6 +574,10 @@ operations:
     action: send
     channel: { $ref: '#/channels/main' }
     messages: [{ $ref: '#/channels/main/messages/subscribe_exchange' }]
+  sendSubscribeNotifications:
+    action: send
+    channel: { $ref: '#/channels/main' }
+    messages: [{ $ref: '#/channels/main/messages/subscribe_notifications' }]
   sendCancelOnDisconnect:
     action: send
     channel: { $ref: '#/channels/main' }
@@ -560,6 +604,7 @@ operations:
       - { $ref: '#/channels/main/messages/candle' }
       - { $ref: '#/channels/main/messages/market_lifecycle' }
       - { $ref: '#/channels/main/messages/exchange_status' }
+      - { $ref: '#/channels/main/messages/notification' }
       - { $ref: '#/channels/main/messages/cancel_on_disconnect_ack' }
       - { $ref: '#/channels/main/messages/error' }
 

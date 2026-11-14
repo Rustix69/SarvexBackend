@@ -104,9 +104,31 @@ Common HTTP statuses:
 | `403` | Authenticated but not permitted |
 | `404` | Contract, order, or position was not found |
 | `409` | Idempotency conflict or state conflict |
+| `429` | Rate limited (see Rate limits below) |
 | `504` | Upstream deadline exceeded where applicable |
 | `502` | Internal service or matching-engine failure |
 | `503` | Gateway, database, or matching-engine unavailable |
+
+### Rate limits
+
+Each credential has two budgets per minute: **1200 reads** and **240 writes** (every `POST`, `PUT`,
+`PATCH` and `DELETE`; each order in a batch counts as one write). Every response says where you stand:
+
+| Header | Meaning |
+|---|---|
+| `X-RateLimit-Limit` | units allowed per minute in the bucket this request used |
+| `X-RateLimit-Remaining` | units left in the current window |
+| `X-RateLimit-Reset` | whole seconds until the window resets |
+| `X-RateLimit-Bucket` | `read` or `write` (the two budgets are separate; the headers describe the one the request used) |
+
+A refused request is `429 RATE_LIMITED` with `Retry-After` set to the same wait. `Remaining` is read
+after the request ran, so a batch that charged extra units is already counted. Clients that watch
+`Remaining` can slow down before they are refused.
+
+**Error codes.** Errors the gateway raises itself use the codes in this document (`INVALID_ARGUMENT`,
+`LIMIT_CANNOT_BE_RAISED`, …). Errors passed through from another service carry that service's status
+name without underscores, for example `NOTFOUND` or `INVALIDARGUMENT`. Branch on the HTTP status for
+those, or accept both spellings.
 
 ### Implemented endpoint inventory
 
@@ -124,7 +146,10 @@ The current REST gateway exposes these routes:
 | `POST` | `/v1/orders`, `/v1/orders/{order_id}/cancel` | Yes | Yes |
 | `POST` | `/v1/demo/deposits/credit` | Yes | Yes |
 | `POST` | `/v1/rfqs`, `/v1/rfqs/{rfq_id}/quotes`, `/v1/rfqs/{rfq_id}/cancel`, `/v1/rfqs/{rfq_id}/quotes/{quote_id}/cancel`, `/v1/rfqs/{rfq_id}/quotes/{quote_id}/accept` | Yes | Yes |
-| `GET` | `/v1/rfqs/{rfq_id}`, `/v1/rfqs/{rfq_id}/quotes` | Yes | No |
+| `GET` | `/v1/rfqs`, `/v1/rfqs/{rfq_id}`, `/v1/rfqs/{rfq_id}/quotes` | Yes | No |
+| `GET` | `/v1/account/limits`, `/v1/account/portfolio`, `/v1/account/notifications` | Yes | No |
+| `PUT` | `/v1/account/limits` | Yes | Yes |
+| `POST` | `/v1/account/notifications/read` | Yes | No |
 
 The WebSocket gateway is documented separately in [WebSocket API](#websocket-api).
 
@@ -1207,6 +1232,80 @@ checks every second, cancels the order in the engine, sets `status: EXPIRED` wit
 `expired_count` equal to the unfilled remainder, and releases its hold. Subscribers of the
 `orders` WebSocket channel receive the `order_update`.
 
+### Account limits
+
+`GET /v1/account/limits` (`account:read`) shows the limits the exchange enforces on your account:
+
+```json
+{ "kyc_tier": 0, "max_order_size_micro_usdc": 10000000000, "daily_loss_limit_micro_usdc": 100000000000,
+  "per_contract_position_limit": { "SX-FEDDEC-26OCT-H25": 100 }, "updated_at": "…",
+  "raise_policy": "limits can only be lowered through the API; the exchange operator raises them" }
+```
+
+`PUT /v1/account/limits` (`trading:write`, `Idempotency-Key`) **lowers** them. Send any of
+`max_order_size_micro_usdc`, `daily_loss_limit_micro_usdc` and `per_contract_position_limit`
+(`{ticker: contracts}`, at most 50 entries):
+
+```json
+{ "max_order_size_micro_usdc": 5000000000, "per_contract_position_limit": { "SX-FEDDEC-26OCT-H25": 20 } }
+```
+
+The answer is `{ "limits": {…the new limits…}, "changed": [{field, from, to}] }`. The rule is one-way:
+
+- A value **above** the current one is refused with `400 LIMIT_CANNOT_BE_RAISED`, naming the
+  `field`, the `current` value and the `requested` one, and **nothing at all is changed** (even if other
+  fields in the same request were fine). Only the exchange operator can raise a limit.
+- Asking for the current value is allowed and changes nothing (`changed: []`).
+- A per-contract limit is compared with what applies now: your own override if you have one,
+  otherwise the contract's own `position_limit_per_user`. So it can go below the contract's limit,
+  never above it. The ticker must exist.
+- Concurrent requests are applied one after another, so two requests can never undo each other.
+- Lowering a limit sends a `LIMITS_TIGHTENED` notification.
+
+This is the way to make a bot or agent account stricter: it can always be made safer, never looser.
+
+### Portfolio
+
+`GET /v1/account/portfolio` (`account:read`) is one call for the whole account:
+
+```json
+{ "as_of": "…", "user_id": "…",
+  "account": { "cash_micro_usdc": …, "held_micro_usdc": …, "equity_micro_usdc": …, "realized_pnl_micro_usdc": …,
+               "unrealized_pnl_micro_usdc": …, "open_positions": 2, "open_orders": 3, "limits": {…} },
+  "positions": [ { "ticker": "…", "net_qty": 5, "avg_cost_micro_usdc": …, "unrealized_pnl_micro_usdc": … } ],
+  "margin": { "total_margin_micro_usdc": …, "savings_micro_usdc": …, "events": […] },
+  "margin_unavailable_reason": null,
+  "working": { "open_orders": 3, "pending_triggers": 1 } }
+```
+
+`account` is exactly what `GET /v1/account/risk` returns. If cross margin cannot be computed, `margin`
+is `null` and `margin_unavailable_reason` says why; the rest still answers.
+
+### Notifications
+
+Things that happened to your account that you did not ask for in that moment. They are separate from
+order updates (the `orders` channel carries every fill and status change).
+
+| `kind` | When |
+|---|---|
+| `TRIGGER_FIRED` | a stop or take-profit fired and its order was placed (`data.fired_order_id`) |
+| `TRIGGER_REJECTED` | it fired but the order was refused (`data.reject_code`); your position did not change |
+| `TRIGGER_EXPIRED`, `TRIGGER_CANCELLED` | it expired, or its market stopped being open |
+| `CANCEL_AFTER_FIRED` | the dead man's switch (or cancel-on-disconnect) cancelled your orders |
+| `LIMITS_TIGHTENED` | you lowered an account limit (`data.changed`) |
+| `API_KEY_CREATED`, `API_KEY_REVOKED` | a key was created or revoked on your account |
+
+- `GET /v1/account/notifications?unread=true&limit=50&before=<id>` (`account:read`), newest first:
+  `{count, unread_count, notifications:[{notification_id, kind, title, message, data, created_at,
+  read_at}], next_before}`. Pass `next_before` as `before` for the next page.
+- `POST /v1/account/notifications/read` with `{"ids":[…]}` (up to 200) or `{"all":true}` →
+  `{marked, unread_count}`. Only your own notifications are touched. It is naturally idempotent, so it
+  takes no `Idempotency-Key`.
+- WebSocket channel `notifications` (authenticated): `{type:"notification", notification_id, kind,
+  title, message, data, created_at}` as each one happens. A very large `data` is left out of the push
+  and is still in the REST list.
+- Read notifications are kept 30 days, everything 180.
+
 ## WebSocket API
 
 The WebSocket endpoint is:
@@ -1277,6 +1376,7 @@ Channels for `subscribe` / `unsubscribe`:
 | `ticker` | no | optional (`*` = all) | `ticker` on every trade: last price and rolling 24h volume, trades, high, low, change. A single-ticker subscription starts with the current values |
 | `candles` | no | required, plus `interval` (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`; default `1m`) | `candle` after every trade; the finished candle is re-sent with `closed: true` when a new bucket starts |
 | `lifecycle` | no | optional (`*` = all) | `market_lifecycle` when a contract changes state (`OPEN` → `CLOSED` → `SETTLED`…) |
+| `notifications` | yes | none | `notification` for each account notification as it happens (see Notifications) |
 | `exchange` | no | none | `exchange_status` at once with the mode in force, then on every change: `{type, mode, configured_mode, trading_active, in_maintenance, message, maintenance_starts_at, maintenance_ends_at, ts}` |
 
 ```json
@@ -1468,6 +1568,19 @@ Content-Type: application/json
   "expires_at": "2026-09-26T12:00:00Z"
 }
 ```
+
+List your own RFQs:
+
+```http
+GET /v1/rfqs?role=creator&status=OPEN&ticker=&limit=50&cursor=
+```
+
+`role` is `creator` (default: RFQs you created), `maker` (RFQs you have quoted) or `any`. `status` is
+one of `OPEN`, `ACCEPTED_PENDING_EXECUTION`, `EXECUTED`, `CANCELLED`, `EXPIRED`, `REJECTED`. Newest
+first; `limit` is 1-200 and `next_cursor` (empty on the last page) goes back in as `cursor`. An RFQ is
+private to its creator and the makers who quoted it, so there is no list of other people's RFQs.
+Answer: `{ "rfqs": [ {rfq_id, client_rfq_id, creator_user_id, ticker, side, action, requested_count,
+status, accepted_quote_id, expires_at, created_at, updated_at} ], "next_cursor": "" }`.
 
 Quote workflow:
 

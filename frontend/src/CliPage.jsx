@@ -106,6 +106,10 @@ const COMMANDS = [
       'sarvaex account activity --types fill,order         # fills, orders, settlements and cash in one feed',
       'sarvaex account fees                                # your 30-day volume and the fees you paid',
       'sarvaex account settlements                         # payouts from settled markets',
+      'sarvaex account portfolio                           # balance, equity, positions, margin and what is still working',
+      'sarvaex account notifications list --unread         # a stop fired, the switch fired, a key changed...',
+      'sarvaex account notifications read --all',
+      'sarvaex rfq list --role any --status open           # your own RFQs',
     ].join('\n'),
   },
   {
@@ -129,12 +133,14 @@ const COMMANDS = [
     title: 'Live streams',
     code: [
       'sarvaex stream --orders --exchange --lifecycle      # your order updates, exchange mode, markets opening and closing',
+      'sarvaex stream --notifications                      # account notifications as they happen',
       'sarvaex stream SX-A --ticker-stats --candles 1m     # live statistics and candles',
     ].join('\n'),
   },
 ]
 
 const SAFETY_EXTRAS = [
+  ['sarvaex account limits --max-order-size 500 --daily-loss-limit 2000 --position-limit SX-A=20', 'Lower your own limits on the exchange. They only go down: a higher value is refused and nothing changes, and only the exchange operator can raise a limit. Run it with no flags to see what applies now.'],
   ['sarvaex account cancel-after set 60', 'Dead man’s switch. If 60 seconds pass without a refresh, every working order is cancelled. Placing an order refreshes it. Turn it off with `off`.'],
   ['sarvaex auth keys create --name bot --max-order-count 20 --max-order-notional-usdc 50 --allow-ticker SX-A', 'A key the exchange itself holds to a limit. Anything beyond it is refused with KEY_LIMIT_EXCEEDED, even if the agent tries.'],
 ]
@@ -146,6 +152,8 @@ const TOOLS = [
   'cancel_order', 'cancel_all_orders', 'preview_margin', 'credit_demo_funds', 'get_trading_rules',
   'get_exchange_status', 'get_fee_schedule', 'get_market_stats', 'get_candles', 'get_account_activity',
   'amend_order', 'cancel_orders', 'close_position', 'set_cancel_after',
+  'get_portfolio', 'get_account_limits', 'lower_account_limits', 'get_notifications',
+  'mark_notifications_read', 'list_my_rfqs',
 ]
 
 function CopyBlock({ code, label }) {
@@ -242,7 +250,7 @@ export default function CliPage() {
 
       <section className="cli-section">
         <h2>Everything the CLI can do</h2>
-        <p>These need CLI version 0.3.0 or newer (check with <code>sarvaex --version</code>). Every command takes <code>--json</code>, and a batch file is a JSON array such as <code>{'[{"ticker":"SX-A","side":"yes","action":"buy","price":"0.48","count":5}]'}</code>.</p>
+        <p>These need CLI version 0.4.0 or newer (check with <code>sarvaex --version</code>). Every command takes <code>--json</code>, and a batch file is a JSON array such as <code>{'[{"ticker":"SX-A","side":"yes","action":"buy","price":"0.48","count":5}]'}</code>.</p>
         {COMMANDS.map((group) => (
           <div key={group.title}>
             <h3 className="cli-sub">{group.title}</h3>
