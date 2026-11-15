@@ -4,6 +4,11 @@
 //! Internal callers (trade-bots on the docker network) reach gw-rest directly: no `x-forwarded-for` and a private or
 //! loopback peer address, so they are exempt. Everything is tunable by env:
 //!   RATE_LIMIT_PER_MIN (default 1200, 0 disables), RATE_LIMIT_WRITE_PER_MIN (default 240, for POST/PUT/DELETE/PATCH).
+//!
+//! Every limited response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`
+//! (seconds until the window resets) and `X-RateLimit-Bucket` (`read` or `write`: the two budgets are
+//! separate and the headers describe the one the request used). Remaining is read after the handler ran,
+//! so a batch that charged extra units is already counted.
 use axum::{
     extract::{ConnectInfo, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
@@ -82,6 +87,16 @@ impl RateLimiter {
         None
     }
 
+    /// Units used so far in the window containing `now` (0 for a key not seen in it).
+    fn used(&self, key: &str, now: u64) -> u32 {
+        let window = now / WINDOW_SECS;
+        let map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        match map.get(key) {
+            Some((w, used)) if *w == window => *used,
+            _ => 0,
+        }
+    }
+
     /// Returns Some(retry_after_secs) when the request must be rejected.
     fn check(&self, key: String, limit: u32, now: u64) -> Option<u64> {
         let window = now / WINDOW_SECS;
@@ -100,6 +115,26 @@ impl RateLimiter {
             None
         }
     }
+}
+
+/// The `X-RateLimit-*` header values for a caller that has used `used` of `limit` units, `now` seconds
+/// since the epoch. Remaining never goes below zero; reset is the whole seconds left in the window.
+pub(crate) fn rate_headers(limit: u32, used: u32, now: u64, write: bool) -> [(&'static str, String); 4] {
+    [
+        ("x-ratelimit-limit", limit.to_string()),
+        ("x-ratelimit-remaining", limit.saturating_sub(used).to_string()),
+        ("x-ratelimit-reset", (WINDOW_SECS - (now % WINDOW_SECS)).to_string()),
+        ("x-ratelimit-bucket", (if write { "write" } else { "read" }).to_owned()),
+    ]
+}
+
+fn with_rate_headers(mut response: Response, limit: u32, used: u32, now: u64, write: bool) -> Response {
+    for (name, value) in rate_headers(limit, used, now, write) {
+        if let Ok(value) = header::HeaderValue::from_str(&value) {
+            response.headers_mut().insert(header::HeaderName::from_static(name), value);
+        }
+    }
+    response
 }
 
 fn is_internal(ip: IpAddr) -> bool {
@@ -156,16 +191,25 @@ pub async fn middleware(
     match limiter.check(key.clone(), limit, now) {
         None => {
             if write {
-                request.extensions_mut().insert(RateCharge { limiter: limiter.clone(), key, limit });
+                request.extensions_mut().insert(RateCharge { limiter: limiter.clone(), key: key.clone(), limit });
             }
-            next.run(request).await
+            let response = next.run(request).await;
+            // Read the usage after the handler: a batch route may have charged extra units.
+            let after = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(now);
+            with_rate_headers(response, limit, limiter.used(&key, after), after, write)
         }
-        Some(retry) => (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, retry.to_string())],
-            Json(json!({"error": {"code": "RATE_LIMITED", "message": "too many requests, slow down"}})),
-        )
-            .into_response(),
+        Some(retry) => with_rate_headers(
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry.to_string())],
+                Json(json!({"error": {"code": "RATE_LIMITED", "message": "too many requests, slow down"}})),
+            )
+                .into_response(),
+            limit,
+            limit,
+            now,
+            write,
+        ),
     }
 }
 
@@ -217,5 +261,41 @@ mod tests {
         assert!(is_internal("172.18.0.5".parse().unwrap()));
         assert!(is_internal("127.0.0.1".parse().unwrap()));
         assert!(!is_internal("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn headers_report_remaining_and_time_to_reset() {
+        let get = |h: &[(&str, String); 4], name: &str| h.iter().find(|(n, _)| *n == name).unwrap().1.clone();
+        // 100 s into the epoch: 40 s into the second window, so 20 s left in it.
+        let h = rate_headers(240, 15, 100, true);
+        assert_eq!(get(&h, "x-ratelimit-limit"), "240");
+        assert_eq!(get(&h, "x-ratelimit-remaining"), "225");
+        assert_eq!(get(&h, "x-ratelimit-reset"), "20");
+        assert_eq!(get(&h, "x-ratelimit-bucket"), "write");
+        // Over the limit never shows a negative number; the first second of a window resets in 60.
+        let h = rate_headers(10, 25, 120, false);
+        assert_eq!(get(&h, "x-ratelimit-remaining"), "0");
+        assert_eq!(get(&h, "x-ratelimit-reset"), "60");
+        assert_eq!(get(&h, "x-ratelimit-bucket"), "read");
+    }
+
+    #[test]
+    fn used_counts_only_the_current_window_and_includes_batch_charges() {
+        let l = limiter(100);
+        assert_eq!(l.used("w:k", 1_000), 0, "an unseen key has used nothing");
+        assert!(l.check("w:k".into(), 100, 1_000).is_none());
+        assert!(l.try_charge("w:k", 100, 1_000, 19).is_none());
+        assert_eq!(l.used("w:k", 1_000), 20, "one request plus a batch of 20 orders");
+        assert_eq!(l.used("w:k", 1_000 + 60), 0, "a new window starts empty");
+        assert_eq!(l.used("w:other", 1_000), 0);
+    }
+
+    #[test]
+    fn a_limited_response_carries_the_headers() {
+        let r = with_rate_headers(StatusCode::TOO_MANY_REQUESTS.into_response(), 240, 240, 100, true);
+        assert_eq!(r.headers().get("x-ratelimit-remaining").unwrap(), "0");
+        assert_eq!(r.headers().get("x-ratelimit-limit").unwrap(), "240");
+        assert_eq!(r.headers().get("x-ratelimit-reset").unwrap(), "20");
+        assert_eq!(r.headers().get("x-ratelimit-bucket").unwrap(), "write");
     }
 }

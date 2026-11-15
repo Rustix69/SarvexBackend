@@ -32,6 +32,8 @@ const RETRY_WINDOW_SECS: i64 = 60;
 const LEASE_SECS: i64 = 20;
 const RETRY_DELAY_SECS: i64 = 2;
 const TICK: Duration = Duration::from_millis(500);
+/// One hour of ticks.
+const PRUNE_EVERY_TICKS: u64 = 7_200;
 
 // ---------------------------------------------------------------------------
 // Pure rules
@@ -513,8 +515,18 @@ struct Claimed {
 pub(crate) async fn run_trigger_engine(state: AppState) {
     let mut ticker = tokio::time::interval(TICK);
     let mut failures = 0u32;
+    let mut ticks = 0u64;
     loop {
         ticker.tick().await;
+        ticks += 1;
+        // About hourly, drop old notifications (same loop: one lightweight background task).
+        if ticks % PRUNE_EVERY_TICKS == 0 {
+            match crate::notifications::prune(&state.pool).await {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!(removed, "pruned old notifications"),
+                Err(error) => tracing::warn!(%error, "notification pruning failed"),
+            }
+        }
         match tick(&state).await {
             Ok(()) => failures = 0,
             Err(error) => {
@@ -533,15 +545,25 @@ async fn tick(state: &AppState) -> Result<(), String> {
 
     // Housekeeping: expiry, and triggers on a contract that is no longer open.
     sqlx::query(
-        "UPDATE orders.trigger_orders SET status = 'EXPIRED', reject_code = 'EXPIRED', updated_at = now() \
-         WHERE status = 'PENDING' AND expires_at IS NOT NULL AND expires_at <= now()",
+        "WITH done AS ( \
+           UPDATE orders.trigger_orders SET status = 'EXPIRED', reject_code = 'EXPIRED', updated_at = now() \
+            WHERE status = 'PENDING' AND expires_at IS NOT NULL AND expires_at <= now() \
+            RETURNING trigger_id, user_id, ticker, order_type) \
+         INSERT INTO gateway.notifications (user_id, kind, title, message, data) \
+         SELECT user_id, 'TRIGGER_EXPIRED', 'Trigger expired', order_type || ' on ' || ticker || ' expired without firing.', \
+                jsonb_build_object('trigger_id', trigger_id, 'ticker', ticker) FROM done",
     )
     .execute(pool)
     .await
     .map_err(sql)?;
     sqlx::query(
-        "UPDATE orders.trigger_orders t SET status = 'CANCELLED', reject_code = 'MARKET_NOT_OPEN', updated_at = now() \
-         FROM refdata.contracts c WHERE t.status = 'PENDING' AND c.ticker = t.ticker AND c.state::text <> 'OPEN'",
+        "WITH done AS ( \
+           UPDATE orders.trigger_orders t SET status = 'CANCELLED', reject_code = 'MARKET_NOT_OPEN', updated_at = now() \
+             FROM refdata.contracts c WHERE t.status = 'PENDING' AND c.ticker = t.ticker AND c.state::text <> 'OPEN' \
+            RETURNING t.trigger_id, t.user_id, t.ticker, t.order_type) \
+         INSERT INTO gateway.notifications (user_id, kind, title, message, data) \
+         SELECT user_id, 'TRIGGER_CANCELLED', 'Trigger cancelled', order_type || ' on ' || ticker || ' was cancelled because the market is no longer open.', \
+                jsonb_build_object('trigger_id', trigger_id, 'ticker', ticker, 'reason', 'MARKET_NOT_OPEN') FROM done",
     )
     .execute(pool)
     .await
@@ -613,13 +635,24 @@ fn claimed_from_row(row: &sqlx::postgres::PgRow) -> Claimed {
 async fn fire(state: &AppState, item: Claimed) {
     let pool = &state.pool;
     let id = item.trigger_id.clone();
+    let user_for_notice = item.user_id.clone();
+    let ticker_for_notice = item.order["ticker"].as_str().unwrap_or("").to_owned();
     let reject = |code: String| async move {
         let _ = sqlx::query(
             "UPDATE orders.trigger_orders SET status = 'REJECTED', reject_code = $2, fired_at = now(), updated_at = now() WHERE trigger_id = $1",
         )
         .bind(&id)
-        .bind(code)
+        .bind(&code)
         .execute(pool)
+        .await;
+        crate::notifications::notify(
+            pool,
+            &user_for_notice,
+            "TRIGGER_REJECTED",
+            "Trigger rejected",
+            &format!("Your trigger on {ticker_for_notice} fired but its order was refused ({code}). Your position was not changed."),
+            json!({"trigger_id": id, "ticker": ticker_for_notice, "reject_code": code}),
+        )
         .await;
     };
     let limits = match sarvex_domain::guards::KeyLimits::from_json(&item.key_limits_json) {
@@ -669,8 +702,18 @@ async fn fire(state: &AppState, item: Claimed) {
                 "UPDATE orders.trigger_orders SET status = 'FIRED', fired_order_id = $2, fired_at = now(), updated_at = now() WHERE trigger_id = $1",
             )
             .bind(&item.trigger_id)
-            .bind(order_id)
+            .bind(&order_id)
             .execute(pool)
+            .await;
+            let ticker = item.order["ticker"].as_str().unwrap_or("").to_owned();
+            crate::notifications::notify(
+                pool,
+                &item.user_id,
+                "TRIGGER_FIRED",
+                "Trigger fired",
+                &format!("Your trigger on {ticker} fired and order {order_id} was placed."),
+                json!({"trigger_id": item.trigger_id, "ticker": ticker, "fired_order_id": order_id}),
+            )
             .await;
             return;
         }

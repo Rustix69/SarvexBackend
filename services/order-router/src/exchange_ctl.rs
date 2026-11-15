@@ -208,6 +208,24 @@ async fn sweep_cancel_after(service: &OrderRouterService) -> Result<(), String> 
             Ok((cancelled, 0)) => {
                 sqlx::query("DELETE FROM orders.cancel_after WHERE user_id = $1").bind(&user_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
                 tracing::warn!(%user_id, %source, cancelled, "dead man's switch fired");
+                // Tell the account (best effort: the table may not exist yet while a rollout is in progress).
+                let (why, how) = if source == "disconnect" {
+                    ("the WebSocket connection dropped", "cancel-on-disconnect")
+                } else {
+                    ("the deadline passed without a refresh", "cancel-after")
+                };
+                if let Err(error) = sqlx::query(
+                    "INSERT INTO gateway.notifications (user_id, kind, title, message, data) VALUES ($1, 'CANCEL_AFTER_FIRED', $2, $3, $4)",
+                )
+                .bind(&user_id)
+                .bind("Dead man's switch fired")
+                .bind(format!("{cancelled} working order(s) and pending trigger(s) were cancelled because {why}."))
+                .bind(serde_json::json!({"cancelled": cancelled, "source": source, "switch": how}))
+                .execute(&service.pool)
+                .await
+                {
+                    tracing::warn!(%error, "could not record the dead man's switch notification");
+                }
             }
             Ok((cancelled, failed)) => tracing::warn!(%user_id, %source, cancelled, failed, "dead man's switch fired but some orders are still working; retrying"),
             Err(error) => tracing::warn!(%user_id, error = %error.message(), "dead man's switch could not list orders; retrying"),

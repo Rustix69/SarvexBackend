@@ -8,9 +8,11 @@ const byKey = (key) => spec.messages.find((m) => m.key === key)
 
 test('generated spec has the real servers and messages', () => {
   assert.deepEqual(spec.servers.map((s) => s.url), ['wss://api.sarvaex.com/ws', 'ws://localhost:18082/ws'])
-  assert.deepEqual(sendMessages(spec).map((m) => m.key), ['auth', 'subscribe_market', 'subscribe_private', 'ping', 'subscribe_orders', 'subscribe_ticker', 'subscribe_candles', 'subscribe_lifecycle', 'subscribe_exchange', 'cancel_on_disconnect'])
+  assert.deepEqual(sendMessages(spec).map((m) => m.key), ['auth', 'subscribe_market', 'subscribe_private', 'ping', 'subscribe_orders', 'subscribe_ticker', 'subscribe_candles', 'subscribe_lifecycle', 'subscribe_exchange', 'subscribe_notifications', 'cancel_on_disconnect'])
   assert.ok(receiveMessages(spec).map((m) => m.key).includes('market_book_snapshot'))
   assert.equal(byKey('subscribe_private').private, true)
+  assert.equal(byKey('subscribe_notifications').private, true, 'notifications need authentication')
+  assert.ok(receiveMessages(spec).map((m) => m.key).includes('notification'))
   assert.equal(byKey('market_book_snapshot').fields.find((f) => f.name === 'bids').items.properties.price_ticks.type, 'integer')
 })
 

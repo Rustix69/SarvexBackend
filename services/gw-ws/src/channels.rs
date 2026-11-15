@@ -14,6 +14,7 @@ use super::*;
 use tokio::sync::broadcast;
 
 pub(crate) const PG_ORDER_EVENTS: &str = "order_events";
+pub(crate) const PG_NOTIFICATIONS: &str = "account_notifications";
 pub(crate) const PG_MARKET_LIFECYCLE: &str = "market_lifecycle";
 pub(crate) const PG_EXCHANGE_STATUS: &str = "exchange_status";
 /// How long in-memory 24h statistics are trusted before being re-read from the database.
@@ -30,7 +31,7 @@ pub(crate) async fn run_pg_listener(pool: sqlx::PgPool, tx: broadcast::Sender<Pg
     loop {
         match sqlx::postgres::PgListener::connect_with(&pool).await {
             Ok(mut listener) => {
-                if let Err(error) = listener.listen_all([PG_ORDER_EVENTS, PG_MARKET_LIFECYCLE, PG_EXCHANGE_STATUS]).await {
+                if let Err(error) = listener.listen_all([PG_ORDER_EVENTS, PG_MARKET_LIFECYCLE, PG_EXCHANGE_STATUS, PG_NOTIFICATIONS]).await {
                     tracing::warn!(%error, "gw-ws could not LISTEN; retrying");
                 } else {
                     tracing::info!("gw-ws listening for order and lifecycle events");
@@ -57,7 +58,7 @@ pub(crate) async fn run_pg_listener(pool: sqlx::PgPool, tx: broadcast::Sender<Pg
 }
 
 pub(crate) fn is_extended_channel(channel: &str) -> bool {
-    matches!(channel, "orders" | "ticker" | "candles" | "lifecycle" | "exchange")
+    matches!(channel, "orders" | "ticker" | "candles" | "lifecycle" | "exchange" | "notifications")
 }
 
 /// Candle intervals and their length in seconds (same set as `GET /v1/markets/{t}/candles`).
@@ -112,6 +113,19 @@ pub(crate) fn order_update_frame(payload: &Value) -> Value {
         frame["fired_order_id"] = payload.get("fired_order_id").cloned().unwrap_or(Value::Null);
     }
     frame
+}
+
+/// The frame sent on `notifications`. The user id is never included.
+pub(crate) fn notification_frame(payload: &Value) -> Value {
+    json!({
+        "type": "notification",
+        "notification_id": payload.get("notification_id").cloned().unwrap_or(Value::Null),
+        "kind": payload.get("kind").cloned().unwrap_or(Value::Null),
+        "title": payload.get("title").cloned().unwrap_or(Value::Null),
+        "message": payload.get("message").cloned().unwrap_or(Value::Null),
+        "data": payload.get("data").cloned().unwrap_or(Value::Null),
+        "created_at": payload.get("created_at").cloned().unwrap_or(Value::Null),
+    })
 }
 
 pub(crate) fn lifecycle_frame(payload: &Value) -> Value {
@@ -326,6 +340,7 @@ async fn forward_pg_events(
                 let frame = match pg_channel {
                     PG_ORDER_EVENTS => order_update_frame(&event.payload),
                     PG_MARKET_LIFECYCLE => lifecycle_frame(&event.payload),
+                    PG_NOTIFICATIONS => notification_frame(&event.payload),
                     // The router already sends the exchange status as a ready frame.
                     _ => event.payload.clone(),
                 };
@@ -420,11 +435,11 @@ pub(crate) async fn handle(
     let requested = command.ticker.as_deref().map(str::trim).filter(|value| !value.is_empty());
     let ticker = match (channel, requested) {
         (_, Some(value)) => value.to_owned(),
-        ("orders" | "lifecycle" | "ticker" | "exchange", None) => "*".to_owned(),
+        ("orders" | "lifecycle" | "ticker" | "exchange" | "notifications", None) => "*".to_owned(),
         _ => return error_message("TICKER_REQUIRED", "ticker is required for this channel"),
     };
     // The exchange channel is exchange-wide; a ticker makes no sense on it.
-    let ticker = if channel == "exchange" { "*".to_owned() } else { ticker };
+    let ticker = if matches!(channel, "exchange" | "notifications") { "*".to_owned() } else { ticker };
     if channel == "candles" && ticker == "*" {
         return error_message("TICKER_REQUIRED", "candles need one ticker");
     }
@@ -457,13 +472,14 @@ pub(crate) async fn handle(
     if subscriptions.len() >= limit {
         return error_message("SUBSCRIPTION_LIMIT", &format!("at most {limit} subscriptions per connection"));
     }
-    if channel == "orders" && user_id.is_none() {
-        return error_message("UNAUTHENTICATED", "the orders channel needs authentication: send {\"op\":\"auth\",\"token\":\"<jwt>\"} (or api_key) first");
+    if matches!(channel, "orders" | "notifications") && user_id.is_none() {
+        return error_message("UNAUTHENTICATED", &format!("the {channel} channel needs authentication: send {{\"op\":\"auth\",\"token\":\"<jwt>\"}} (or api_key) first"));
     }
 
     let handle = match channel {
         "orders" => tokio::spawn(forward_pg_events(state.pg_events.subscribe(), PG_ORDER_EVENTS, "orders", ticker.clone(), user_id.clone(), tx.clone())),
         "lifecycle" => tokio::spawn(forward_pg_events(state.pg_events.subscribe(), PG_MARKET_LIFECYCLE, "lifecycle", ticker.clone(), None, tx.clone())),
+        "notifications" => tokio::spawn(forward_pg_events(state.pg_events.subscribe(), PG_NOTIFICATIONS, "notifications", "*".to_owned(), user_id.clone(), tx.clone())),
         "exchange" => {
             // Subscribe first, then send the mode in force, so no change can slip between.
             let events = state.pg_events.subscribe();
@@ -593,5 +609,21 @@ mod tests {
         // Ordinary orders keep their exact shape.
         let plain = order_update_frame(&json!({"order_id": "ord_1", "status": "OPEN", "count": 1}));
         assert!(plain.get("trigger_price_ticks").is_none());
+    }
+
+    #[test]
+    fn notifications_only_reach_their_owner_and_hide_the_user_id() {
+        let payload = json!({"notification_id": 7, "user_id": "alice", "kind": "TRIGGER_FIRED", "title": "Stop fired",
+            "message": "m", "data": {"order_id": "ord_1"}, "created_at": "2026-11-12T20:00:00.000Z"});
+        let event = PgEvent { channel: PG_NOTIFICATIONS.to_owned(), payload: payload.clone() };
+        assert!(event_matches(&event, PG_NOTIFICATIONS, "*", Some("alice")));
+        assert!(!event_matches(&event, PG_NOTIFICATIONS, "*", Some("bob")), "another user's notification is never delivered");
+        let frame = notification_frame(&payload);
+        assert_eq!(frame["type"], "notification");
+        assert_eq!(frame["kind"], "TRIGGER_FIRED");
+        assert_eq!(frame["notification_id"], 7);
+        assert_eq!(frame["data"]["order_id"], "ord_1");
+        assert!(frame.get("user_id").is_none());
+        assert!(is_extended_channel("notifications"));
     }
 }

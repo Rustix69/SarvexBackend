@@ -22,7 +22,7 @@ use sarvex_contracts::sarvex::v1::{
     GetAccountMarginRequest, GetBalanceRequest, GetContractRequest, GetOpenInterestRequest,
     GetOrderRequest, GetPositionRequest, GetResolutionRequest, GetRfqRequest, GetSettlementRequest,
     GetUserLimitsRequest, ListContractsRequest, ListEventsRequest, ListFillsRequest,
-    ListOrdersRequest, ListPositionsRequest, ListQuotesRequest, ListSeriesRequest, Order,
+    ListOrdersRequest, ListPositionsRequest, ListQuotesRequest, ListRfqsRequest, ListSeriesRequest, Order,
     OrderStatus, PreviewMarginRequest, Resolution, Rfq, RfqQuote, RfqQuoteStatus, RfqStatus,
     SelfTradePreventionType, Series, SettlementResult, Side, SubmitOrderRequest,
     SubmitQuoteRequest, TimeInForce, UserLimits,
@@ -44,7 +44,9 @@ use tonic::{
     transport::{Channel, Endpoint},
     Code,
 };
+mod account_controls;
 mod expansion;
+mod notifications;
 mod rate_limit;
 mod triggers;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
@@ -285,6 +287,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/markets/{ticker}/orderbook", get(get_orderbook))
         .route("/v1/markets/{ticker}/fills", get(list_market_fills))
         .route("/v1/account/fills", get(list_account_fills))
+        .route("/v1/account/limits", get(account_controls::get_limits).put(account_controls::put_limits))
+        .route("/v1/account/portfolio", get(account_controls::get_portfolio))
+        .route("/v1/account/notifications", get(notifications::list))
+        .route("/v1/account/notifications/read", post(notifications::mark_read))
         .route("/v1/orders", get(list_orders).post(submit_order))
         .route("/v1/orders/{order_id}", get(get_order))
         .route("/v1/orders/{order_id}/cancel", post(cancel_order))
@@ -297,7 +303,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/positions/{ticker}", get(get_position))
         .route("/v1/markets/{ticker}/open-interest", get(get_open_interest))
         .route("/v1/markets/{ticker}/settlement", get(get_settlement))
-        .route("/v1/rfqs", post(create_rfq))
+        .route("/v1/rfqs", get(list_rfqs).post(create_rfq))
         .route("/v1/rfqs/{rfq_id}", get(get_rfq))
         .route(
             "/v1/rfqs/{rfq_id}/quotes",
@@ -1029,6 +1035,15 @@ async fn create_api_key(
                 Some(row.get::<Uuid, _>("key_id").to_string()),
                 limits_json.clone().unwrap_or_default(),
             );
+            notifications::notify(
+                &state.pool,
+                &user_id,
+                "API_KEY_CREATED",
+                "API key created",
+                &format!("A new API key \"{name}\" ({prefix}…) was created for your account."),
+                json!({"key_id": row.get::<Uuid, _>("key_id"), "name": name, "key_prefix": prefix, "scopes": scopes, "limits": limits}),
+            )
+            .await;
             Json(json!({"limits":limits,"key_id":row.get::<Uuid,_>("key_id"),"name":name,"key":raw,"key_prefix":prefix,"scopes":scopes,"created_at":row.get::<DateTime<Utc>,_>("created_at"),"expires_at":row.get::<Option<DateTime<Utc>>,_>("expires_at")})).into_response()
         }
         Err(error) if is_unique_violation(&error) => error_response(
@@ -1060,6 +1075,15 @@ async fn revoke_api_key(
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &error.to_string()),
     };
     state.auth.revoke_api_key(&row.get::<String, _>("key_hash"));
+    notifications::notify(
+        &state.pool,
+        &user_id,
+        "API_KEY_REVOKED",
+        "API key revoked",
+        "An API key on your account was revoked.",
+        json!({"key_id": key_id}),
+    )
+    .await;
     Json(json!({"key_id":key_id,"revoked":true})).into_response()
 }
 
@@ -1799,18 +1823,26 @@ async fn get_account_risk(State(state): State<AppState>, headers: HeaderMap) -> 
         Ok(value) => value,
         Err(response) => return response,
     };
+    match account_risk_value(&state, &user_id).await {
+        Ok(value) => Json(value).into_response(),
+        Err(response) => response,
+    }
+}
 
-    let mut ledger = state.ledger;
+/// Everything `GET /v1/account/risk` reports. Also the account block of the portfolio.
+pub(crate) async fn account_risk_value(state: &AppState, user_id: &str) -> Result<Value, Response> {
+    let user_id = user_id.to_owned();
+    let mut ledger = state.ledger.clone();
     let balance = match rpc(ledger.get_balance(GetBalanceRequest {
         user_id: user_id.clone(),
     }))
     .await
     {
         Ok(value) => value,
-        Err(error) => return grpc_error(error),
+        Err(error) => return Err(grpc_error(error)),
     };
 
-    let mut positions = state.positions;
+    let mut positions = state.positions.clone();
     let positions_response = match rpc(positions.list_positions(ListPositionsRequest {
         user_id: user_id.clone(),
         include_closed: false,
@@ -1820,10 +1852,10 @@ async fn get_account_risk(State(state): State<AppState>, headers: HeaderMap) -> 
     .await
     {
         Ok(value) => value,
-        Err(error) => return grpc_error(error),
+        Err(error) => return Err(grpc_error(error)),
     };
 
-    let mut orders = state.orders;
+    let mut orders = state.orders.clone();
     let orders_response = match rpc(orders.list_orders(ListOrdersRequest {
         user_id: user_id.clone(),
         ticker: String::new(),
@@ -1834,17 +1866,17 @@ async fn get_account_risk(State(state): State<AppState>, headers: HeaderMap) -> 
     .await
     {
         Ok(value) => value,
-        Err(error) => return grpc_error(error),
+        Err(error) => return Err(grpc_error(error)),
     };
 
-    let mut risk = state.risk;
+    let mut risk = state.risk.clone();
     let limits = match rpc(risk.get_user_limits(GetUserLimitsRequest {
         user_id: user_id.clone(),
     }))
     .await
     {
         Ok(value) => value,
-        Err(error) => return grpc_error(error),
+        Err(error) => return Err(grpc_error(error)),
     };
 
     let realized_pnl = match checked_position_sum(
@@ -1854,7 +1886,7 @@ async fn get_account_risk(State(state): State<AppState>, headers: HeaderMap) -> 
             .map(|position| position.realized_pnl_micro_usdc),
     ) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(response) => return Err(response),
     };
     let unrealized_pnl = match checked_position_sum(
         positions_response
@@ -1863,20 +1895,20 @@ async fn get_account_risk(State(state): State<AppState>, headers: HeaderMap) -> 
             .map(|position| position.unrealized_pnl_micro_usdc),
     ) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(response) => return Err(response),
     };
     let position_cost = match checked_position_cost(&positions_response.positions) {
         Ok(value) => value,
-        Err(response) => return response,
+        Err(response) => return Err(response),
     };
     let equity = match balance.total_micro_usdc.checked_add(unrealized_pnl) {
         Some(value) => value,
         None => {
-            return error_response(
+            return Err(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "NUMERIC_OVERFLOW",
                 "account equity exceeds supported range",
-            )
+            ))
         }
     };
     let open_orders = orders_response
@@ -1896,7 +1928,7 @@ async fn get_account_risk(State(state): State<AppState>, headers: HeaderMap) -> 
         .max()
         .unwrap_or_default();
 
-    Json(json!({
+    Ok(json!({
         "user_id": user_id,
         "cash_micro_usdc": balance.cash_micro_usdc,
         "held_micro_usdc": balance.held_micro_usdc,
@@ -1916,19 +1948,11 @@ async fn get_account_risk(State(state): State<AppState>, headers: HeaderMap) -> 
             "position_cost": "sum of absolute net quantity multiplied by absolute average cost"
         }
     }))
-    .into_response()
 }
 
-/// Cross margin per event (Stage 1). Served in SHADOW mode: computed from live
-/// positions and working orders, no money moves.
-async fn get_account_margin(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let user_id = match authenticated_user(&headers, &state.auth) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let mut client = state.risk;
-    match rpc(client.get_account_margin(GetAccountMarginRequest { user_id })).await {
-        Ok(margin) => Json(json!({
+/// The JSON body of `GET /v1/account/margin`.
+pub(crate) fn account_margin_json(margin: &sarvex_contracts::sarvex::v1::AccountMargin) -> Value {
+    json!({
             "user_id": margin.user_id,
             "mode": margin.mode,
             "total_margin_micro_usdc": margin.total_margin_micro_usdc,
@@ -1946,7 +1970,19 @@ async fn get_account_margin(State(state): State<AppState>, headers: HeaderMap) -
                 "worst_outcome": event.worst_outcome,
                 "tickers": event.tickers,
             })).collect::<Vec<_>>(),
-        }))
+    })
+}
+
+/// Cross margin per event (Stage 1). Served in SHADOW mode: computed from live
+/// positions and working orders, no money moves.
+async fn get_account_margin(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user_id = match authenticated_user(&headers, &state.auth) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let mut client = state.risk;
+    match rpc(client.get_account_margin(GetAccountMarginRequest { user_id })).await {
+        Ok(margin) => Json(account_margin_json(&margin))
         .into_response(),
         Err(error) => grpc_error(error),
     }
@@ -2153,6 +2189,64 @@ async fn create_rfq(
         return response;
     }
     Json(value).into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RfqListQuery {
+    /// CREATOR (default), MAKER or ANY.
+    role: Option<String>,
+    /// OPEN, ACCEPTED_PENDING_EXECUTION, EXECUTED, CANCELLED, EXPIRED or REJECTED.
+    status: Option<String>,
+    ticker: Option<String>,
+    limit: Option<i32>,
+    cursor: Option<String>,
+}
+
+fn rfq_status_filter(value: &str) -> Option<i32> {
+    use sarvex_contracts::sarvex::v1::RfqStatus;
+    Some(match value.trim().to_ascii_uppercase().as_str() {
+        "OPEN" => RfqStatus::Open as i32,
+        "ACCEPTED_PENDING_EXECUTION" => RfqStatus::AcceptedPendingExecution as i32,
+        "EXECUTED" => RfqStatus::Executed as i32,
+        "CANCELLED" => RfqStatus::Cancelled as i32,
+        "EXPIRED" => RfqStatus::Expired as i32,
+        "REJECTED" => RfqStatus::Rejected as i32,
+        _ => return None,
+    })
+}
+
+/// The caller's own RFQs: those they created and, with `role=maker` or `any`, those they have quoted.
+/// RFQs stay private to their creator and the makers who quoted them; there is no public feed.
+async fn list_rfqs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<RfqListQuery>,
+) -> Response {
+    let user_id = match authenticated_user(&headers, &state.auth) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let status = match query.status.as_deref() {
+        None | Some("") => 0,
+        Some(value) => match rfq_status_filter(value) {
+            Some(status) => status,
+            None => return error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "invalid rfq status"),
+        },
+    };
+    let mut client = state.rfq.clone();
+    match rpc(client.list_rfqs(ListRfqsRequest {
+        user_id,
+        role: query.role.unwrap_or_default(),
+        status,
+        ticker: query.ticker.unwrap_or_default(),
+        limit: query.limit.unwrap_or(50),
+        cursor: query.cursor.unwrap_or_default(),
+    }))
+    .await
+    {
+        Ok(response) => Json(json!({"rfqs": response.rfqs.iter().map(rfq_json).collect::<Vec<_>>(), "next_cursor": response.next_cursor})).into_response(),
+        Err(error) => grpc_error(error),
+    }
 }
 
 async fn get_rfq(

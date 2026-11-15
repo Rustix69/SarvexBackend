@@ -1,11 +1,12 @@
 # API expansion: status
 
-As of 12 Nov 2026. Design and decisions: `API_EXPANSION_PLAN.md`, `API_EXPANSION_DESIGN.md`,
-`TRIGGER_ORDERS_DESIGN.md`.
+As of 15 Nov 2026. Design and decisions: `API_EXPANSION_PLAN.md`, `API_EXPANSION_DESIGN.md`,
+`TRIGGER_ORDERS_DESIGN.md`, `PHASE_D_DESIGN.md`.
 
 Legend: **Live, tested**: running on production and exercised there (see `ops/api_smoke.py
 --with-triggers`). **Deployed, not exercised**: running on production but its path has not been run
-there. **Left**: not built.
+there. **Built, not deployed**: written, tested and committed, but not yet on production. **Left**:
+not built.
 
 ## Phase A: fees, caps and trading endpoints
 
@@ -51,10 +52,25 @@ there. **Left**: not built.
 | Trigger engine inside the order router | Later | Triggers fire only while a gateway is running. |
 | Mark-price triggers | Later | Triggers use the last trade price. |
 
-## Phase D: agent safety and portfolio. None started.
+## Phase D: agent safety and portfolio
 
-Account limits (`GET/PUT /v1/account/limits`, tighten-only), portfolio endpoint (equity snapshots),
-notifications (table and WebSocket channel), RFQ listing, `X-RateLimit-*` response headers.
+**Live on production** since 15 Nov 2026 (migrations 000028 and 000029; `rfq-svc`, `order-router`,
+`gw-rest`, `gw-ws` rolled). Verified with `python3 -I ops/api_smoke.py --with-phase-d`, and the
+WebSocket channel was checked live (anonymous refused, owner receives, another user does not).
+Design: `PHASE_D_DESIGN.md`.
+
+| Item | Status | Notes |
+|---|---|---|
+| `X-RateLimit-Limit/Remaining/Reset/Bucket` response headers | Live, tested | Remaining is read after the handler, so batch charges count. The SDK remembers the last report per bucket and a 429 waits for the reset. |
+| Account limits: `GET/PUT /v1/account/limits`, tighten-only | Live, tested | A request that would raise a limit is refused (`LIMIT_CANNOT_BE_RAISED`). The gateway locks the limits row and writes directly. |
+| Portfolio: `GET /v1/account/portfolio` | Live, tested | Account block equals `/v1/account/risk`. Current state only. |
+| Notifications: list, mark read, WebSocket `notifications` channel | Live, tested | Written for triggers fired/rejected/expired/cancelled, dead man's switch, limits tightened, API key created/revoked. Pruned hourly. |
+| RFQ listing: `GET /v1/rfqs` | Live, tested | Your own RFQs (created, or quoted by you). No public feed of open RFQs. |
+| Clients: CLI 0.4.0, SDK, six MCP tools, OpenAPI 1.2.0, docs pages | Built; release pending | See the CLI release note below. |
+| Equity snapshot history for the portfolio | Left | Needs a periodic job that records equity per active account. |
+| Notifications for settlement payouts, deposits, margin warnings | Left | |
+| Maker-facing feed of open RFQs | Left | A product decision: who counts as a maker, what is exposed. |
+| Per-key rate limits (distinct from per-account) | Left | |
 
 ## Phase E: discovery. None started.
 
@@ -64,7 +80,62 @@ leaderboard, webhooks.
 ## Supporting work: done
 
 CLI 0.2.0 and 0.3.0 (released), SDK, MCP tools, OpenAPI 1.1.0, API docs page, CLI page, `API.md`,
-agent guide, contract close sequence recorded for settlement, production smoke test.
+agent guide, contract close sequence recorded for settlement, production smoke test
+(`ops/api_smoke.py`, with `--with-triggers` and `--with-phase-d`).
+
+## Left to do (later)
+
+Nothing here is started unless it says so.
+
+### 1. Next: the admin panel
+
+Planned in `ADMIN_PANEL_PLAN.md` (66 steps, 10 phases; an `admin-svc` backend plus an admin web app).
+Phase D took migration numbers **28 and 29**, so the admin plan's migrations (`000028_admin_panel`,
+`000029_tracking`, `000030`...) must be **renumbered to start at 000030** before they are written.
+Two decisions are still open: whether the admin screens are a separate site or a `/admin` page in
+the main site, and whether operators sign in with a username or an email.
+
+### 1a. Finish the CLI 0.4.0 release
+
+CLI 0.4.0 is committed in the monorepo and pushed to the public repo's `main`. Left: tag `v0.4.0`
+there (publishes binaries; only after approval), confirm the release, then the website pages (already
+written, they say "version 0.4.0 or newer") go live with the merge to main.
+
+### 2. Exercise the paths that are deployed but have not been run on production
+
+- `order-router exchange-mode` (CANCEL_ONLY and back; briefly stops order entry, so pick a quiet moment).
+- The order expiry sweeper (an order with `expires_at`).
+- `cancel_on_disconnect` on the WebSocket.
+- The dead man's switch actually **firing** (arm a short deadline and let it lapse).
+- Fees at more than 0 bps: run the full-stack `e2e_it` with the fee on before turning it on.
+- A maker incentive payout (`order-router pay-maker-incentives`) once the rate is above 0.
+
+### 3. Trading features
+
+- **True in-place amend** in the order router (hold reconciliation). Today every amend is cancel-and-replace.
+- **Attached take-profit/stop-loss on a parent order (OCO)**: armed when the parent fills, sized to the
+  filled quantity, each cancelling the other (trigger orders v1.1).
+- Move the **trigger engine into the order router** so triggers fire even with every gateway down.
+- Mark-price triggers (today: last trade price only).
+
+### 4. Reads and market data
+
+- Candle and statistics rollup service (only if reading from fills gets slow).
+- `include=stats` on `GET /v1/markets`.
+- Subscribe to several tickers in one WebSocket command.
+
+### 5. Phase E: discovery
+
+Tags, server-side search, sort by 24h volume, calendar of resolutions and data releases, richer market
+detail, leaderboard, webhooks.
+
+### 6. Housekeeping
+
+- Delete the untracked local `todo/` folder (its contents live in `docs/api-expansion/`).
+- Archive the old `Rustix69/SarvaexCLI` repository (the public CLI repo is `Quantinsider/SarvaexCLI`).
+- Try the installers (`install.sh`, `install.ps1`) and the macOS and Windows binaries on real machines.
+- Accepted limits worth revisiting if the setup changes: the in-memory API-key cache in `gw-rest`
+  (matters only with more than one gateway), and triggers firing only while a gateway is up.
 
 ## Decisions
 
