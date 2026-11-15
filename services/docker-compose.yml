@@ -214,6 +214,29 @@ services:
       - "15059:50059"
       - "18091:8091"
 
+  admin-svc:
+    build:
+      context: ..
+      dockerfile: services/Dockerfile
+      args:
+        SERVICE: admin-svc
+    environment:
+      DATABASE_URL: postgres://sarvex:sarvex@postgres:5432/sarvex
+      # Secrets come from the environment, never from this file. The bootstrap pair creates the first
+      # OWNER only while no operator exists; remove ADMIN_BOOTSTRAP_PASSWORD after the first start.
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:?set ADMIN_JWT_SECRET (32+ characters, different from JWT_SECRET)}
+      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      ADMIN_CORS_ORIGINS: ${ADMIN_CORS_ORIGINS:-https://sarvaex.com,https://www.sarvaex.com}
+      HTTP_PORT: 8090
+      RUST_LOG: info
+    depends_on:
+      refdata-migrate:
+        condition: service_completed_successfully
+    ports:
+      # Loopback only: the public reaches it through nginx at /admin/v1/.
+      - "127.0.0.1:18070:8090"
+
   position-svc:
     build:
       context: ..
