@@ -3,7 +3,30 @@ name = "admin-svc"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+name = "admin_svc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "admin-svc"
+path = "src/main.rs"
+
 [dependencies]
 anyhow.workspace = true
+axum.workspace = true
+chrono.workspace = true
+jsonwebtoken.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
 tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+sarvex-auth = { path = "../crates/sarvex-auth" }
+sarvex-db = { path = "../crates/sarvex-db" }
 sarvex-runtime = { path = "../crates/sarvex-runtime" }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

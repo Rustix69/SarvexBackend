@@ -1,0 +1,68 @@
+//! Admin API for exchange operators (sign-in, dashboard, audit log). Separate from the trader API.
+
+pub mod audit;
+pub mod auth;
+pub mod config;
+pub mod error;
+pub mod overview;
+
+use axum::{
+    extract::{DefaultBodyLimit, State},
+    http::{header, HeaderName, HeaderValue, Method, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::json;
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower_http::{cors::CorsLayer, set_header::SetResponseHeaderLayer};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub cfg: Arc<config::Config>,
+    /// A valid hash checked when the username is unknown, so timing does not reveal which names exist.
+    pub dummy_hash: Arc<String>,
+    pub login_limiter: Arc<auth::LoginLimiter>,
+}
+
+impl AppState {
+    pub fn new(pool: PgPool, cfg: config::Config) -> anyhow::Result<Self> {
+        let dummy_hash = sarvex_auth::hash_password("not-a-real-password-just-for-timing")?;
+        let limiter = auth::LoginLimiter::new(cfg.login_per_minute);
+        Ok(Self { pool, cfg: Arc::new(cfg), dummy_hash: Arc::new(dummy_hash), login_limiter: Arc::new(limiter) })
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    let origins: Vec<HeaderValue> = state.cfg.cors_origins.iter().filter_map(|o| o.parse().ok()).collect();
+    let cors = CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
+        .route("/admin/v1/auth/login", post(auth::login))
+        .route("/admin/v1/auth/me", get(auth::me))
+        .route("/admin/v1/auth/password", post(auth::change_password))
+        .route("/admin/v1/overview", get(overview::overview))
+        .route("/admin/v1/audit", get(audit::list))
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")))
+        .layer(SetResponseHeaderLayer::overriding(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff")))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn healthz() -> impl IntoResponse {
+    Json(json!({"status": "ok", "service": "admin-svc"}))
+}
+
+async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
+    match sqlx::query("SELECT 1").execute(&state.pool).await {
+        Ok(_) => (StatusCode::OK, Json(json!({"status": "ready"}))),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"status": "not_ready"}))),
+    }
+}
