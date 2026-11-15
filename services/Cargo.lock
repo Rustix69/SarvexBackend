@@ -7,8 +7,21 @@ name = "admin-svc"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum 0.8.9",
+ "chrono",
+ "http-body-util",
+ "jsonwebtoken",
+ "sarvex-auth",
+ "sarvex-db",
  "sarvex-runtime",
+ "serde",
+ "serde_json",
+ "sqlx",
  "tokio",
+ "tower 0.5.3",
+ "tower-http",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

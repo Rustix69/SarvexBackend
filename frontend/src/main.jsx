@@ -3,6 +3,10 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 
 const App = lazy(() => import('./App.jsx'))
+const AdminApp = lazy(() => import('./AdminApp.jsx'))
+
+const path = window.location.pathname
+const isAdmin = path === '/admin' || path.startsWith('/admin/')
 
 // "/" is the marketing landing page (a standalone page in /public); the app lives on /discover and the other routes.
 function Landing() {
@@ -11,6 +15,6 @@ function Landing() {
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    {window.location.pathname === '/' ? <Landing /> : <Suspense fallback={null}><App /></Suspense>}
+    {isAdmin ? <Suspense fallback={null}><AdminApp /></Suspense> : path === '/' ? <Landing /> : <Suspense fallback={null}><App /></Suspense>}
   </StrictMode>,
 )
