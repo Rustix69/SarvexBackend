@@ -87,13 +87,18 @@ agent guide, contract close sequence recorded for settlement, production smoke t
 
 Nothing here is started unless it says so.
 
-### 1. Next: the admin panel
+### 1. Admin panel: step 1 is live (15 Nov 2026), the rest is next
 
-Planned in `ADMIN_PANEL_PLAN.md` (66 steps, 10 phases; an `admin-svc` backend plus an admin web app).
-Phase D took migration numbers **28 and 29**, so the admin plan's migrations (`000028_admin_panel`,
-`000029_tracking`, `000030`...) must be **renumbered to start at 000030** before they are written.
-Two decisions are still open: whether the admin screens are a separate site or a `/admin` page in
-the main site, and whether operators sign in with a username or an email.
+Planned in `ADMIN_PANEL_PLAN.md` (66 steps, 10 phases). **Done and on prod:** `admin-svc` (operator
+sign-in with lockout, append-only audit log, dashboard overview), migration `000030_admin_panel`,
+the `/admin` page in the main site, nginx `/admin/v1/` on api.sarvaex.com. One OWNER, `admin`;
+operators are separate from trader accounts and sign with their own `ADMIN_JWT_SECRET`.
+The first-owner password was set at a prompt by `ops/deploy_admin_svc.sh` and removed from the
+environment afterwards; change it from the panel.
+
+**Before any write power** (credit funds, settle, halt): add 2FA or an IP allow-list, and a second
+owner for two-person approval. The rest of the plan (users, contracts, funds, settlement screens)
+renumbers its migrations from **000031**. Rollout scripts: `ops/deploy_admin_svc.sh`, `ops/add_admin_nginx.sh`.
 
 ### 1a. Finish the CLI 0.4.0 release
 
