@@ -38,6 +38,16 @@ const usdc = (micro) =>
   (Number(micro || 0) / 1e6).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })
 const num = (n) => Number(n || 0).toLocaleString('en-US')
 
+function Brand() {
+  return (
+    <div className="adm-brand">
+      <img src="/logo.png" alt="SarvaEX" />
+      <h1>SarvaEX</h1>
+      <span className="adm-tag">Admin</span>
+    </div>
+  )
+}
+
 function Login({ onSignedIn }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -63,7 +73,7 @@ function Login({ onSignedIn }) {
   return (
     <main className="adm adm-center">
       <form className="adm-card adm-login" onSubmit={submit}>
-        <h1>SarvaEX Admin</h1>
+        <Brand />
         <p className="adm-muted">Operators only.</p>
         <label>Username
           <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
@@ -165,13 +175,11 @@ function Dashboard({ token, operator, onSignOut }) {
   const states = data?.contracts?.by_state || {}
 
   return (
-    <main className="adm adm-page">
-      <header className="adm-top">
-        <div>
-          <h1>SarvaEX Admin</h1>
-          <span className="adm-muted">Signed in as {operator?.username} ({operator?.role})</span>
-        </div>
-        <div className="adm-row">
+    <div className="adm">
+      <header className="adm-bar">
+        <Brand />
+        <div className="adm-actions">
+          <span className="adm-who">{operator?.username} ({operator?.role})</span>
           <label className="adm-check">
             <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} /> Include bots and test accounts
           </label>
@@ -179,7 +187,7 @@ function Dashboard({ token, operator, onSignOut }) {
           <button className="adm-ghost" onClick={onSignOut}>Sign out</button>
         </div>
       </header>
-
+      <main className="adm-page">
       {error && <p className="adm-error" role="alert">{error}</p>}
       {!data && !error && <p className="adm-muted">Loading…</p>}
 
@@ -213,8 +221,9 @@ function Dashboard({ token, operator, onSignOut }) {
           <p className="adm-muted adm-small">Updated {new Date(data.generated_at).toLocaleTimeString()}; refreshes every {REFRESH_MS / 1000}s.</p>
         </>
       )}
+      </main>
       {passwordOpen && <PasswordDialog token={token} onClose={() => setPasswordOpen(false)} />}
-    </main>
+    </div>
   )
 }
 
