@@ -218,7 +218,7 @@ function Dashboard({ token, operator, onSignOut }) {
               </ul>
             )}
           </section>
-          <p className="adm-muted adm-small">Updated {new Date(data.generated_at).toLocaleTimeString()}; refreshes every {REFRESH_MS / 1000}s.</p>
+          <p className="adm-muted adm-small adm-updated">Updated {new Date(data.generated_at).toLocaleTimeString()}; refreshes every {REFRESH_MS / 1000}s.</p>
         </>
       )}
       </main>

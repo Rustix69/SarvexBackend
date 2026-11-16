@@ -61,3 +61,4 @@ html, body { background: #111113; margin: 0; }
   .adm-bar { height:auto; padding:10px 12px; flex-wrap:wrap; }
   .adm-page { padding:16px 12px 38px; }
 }
+.adm-updated { margin:32px 0 0; }
