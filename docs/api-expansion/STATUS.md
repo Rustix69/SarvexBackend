@@ -1,6 +1,6 @@
 # API expansion: status
 
-As of 15 Nov 2026. Design and decisions: `API_EXPANSION_PLAN.md`, `API_EXPANSION_DESIGN.md`,
+As of 16 Nov 2026 (fixes of 16 Nov: `FIXES_2026-11-16.md`). Design and decisions: `API_EXPANSION_PLAN.md`, `API_EXPANSION_DESIGN.md`,
 `TRIGGER_ORDERS_DESIGN.md`, `PHASE_D_DESIGN.md`.
 
 Legend: **Live, tested**: running on production and exercised there (see `ops/api_smoke.py
@@ -49,7 +49,8 @@ not built.
 | List, get, cancel; cancel-all and dead man's switch include triggers | Live, tested | |
 | WebSocket updates for triggers | Live, tested | |
 | Attached take-profit/stop-loss on a parent order (OCO) | Left | Planned as v1.1. |
-| Trigger engine inside the order router | Later | Triggers fire only while a gateway is running. |
+| Trigger engine inside the order router | Not planned for now (16 Nov) | Stays in `gw-rest`; a heartbeat (`/metrics`, health overview, `ops/check_trigger_engine.sh`) shows if it stalls. Revisit if orders can reach the router without the gateway. |
+| Stops crossed during a halt | Fixed 16 Nov, built, not deployed | Held (`held_reason`) and fired when trading resumes, instead of rejected after 60 s. Migration `000031`. |
 | Mark-price triggers | Later | Triggers use the last trade price. |
 
 ## Phase D: agent safety and portfolio
@@ -98,7 +99,7 @@ environment afterwards; change it from the panel.
 
 **Before any write power** (credit funds, settle, halt): add 2FA or an IP allow-list, and a second
 owner for two-person approval. The rest of the plan (users, contracts, funds, settlement screens)
-renumbers its migrations from **000031**. Rollout scripts: `ops/deploy_admin_svc.sh`, `ops/add_admin_nginx.sh`.
+renumbers its migrations from **000032** (000031 is `trigger_hold`). Rollout scripts: `ops/deploy_admin_svc.sh`, `ops/add_admin_nginx.sh`.
 
 ### 1a. Finish the CLI 0.4.0 release
 
@@ -147,9 +148,11 @@ detail, leaderboard, webhooks.
 | Item | Decision | Date |
 |---|---|---|
 | Opening a position with too little money answers HTTP 502 `INTERNAL` ("insufficient funds") instead of a clean rejection | **Not needed. Will not be fixed.** Clients should treat that 502 as "not enough funds". | 12 Nov 2026 |
+| Clients retrying that 502 | The SDK/CLI/MCP map it to `INSUFFICIENT_FUNDS` (exit 4) and never retry it; the trigger engine rejects at once. Gateway unchanged. | 16 Nov 2026 |
+| Trigger engine location | Stays in `gw-rest`, with a heartbeat alert. | 16 Nov 2026 |
 
 ## Known limits (accepted)
 
 - The API-key cache in `gw-rest` is in memory: a second gateway copy would not see new or changed
   keys. Only matters if more than one gateway is run.
-- Triggers fire only while a gateway is up, and catch up on restart.
+- Triggers fire only while a gateway is up, and catch up on restart. Watch `sarvex_trigger_engine_last_pass_age_seconds`.

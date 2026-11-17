@@ -111,6 +111,7 @@ pub(crate) fn order_update_frame(payload: &Value) -> Value {
     if let Some(trigger) = payload.get("trigger_price_ticks").filter(|v| !v.is_null()) {
         frame["trigger_price_ticks"] = trigger.clone();
         frame["fired_order_id"] = payload.get("fired_order_id").cloned().unwrap_or(Value::Null);
+        frame["held_reason"] = payload.get("held_reason").cloned().unwrap_or(Value::Null);
     }
     frame
 }
@@ -605,6 +606,10 @@ mod tests {
         assert_eq!(frame["status"], "TRIGGER_FIRED");
         assert_eq!(frame["trigger_price_ticks"], 420);
         assert_eq!(frame["fired_order_id"], "ord_9");
+        assert!(frame["held_reason"].is_null());
+        let held = order_update_frame(&json!({"order_id": "trg_2", "status": "TRIGGER_PENDING", "previous_status": "TRIGGER_FIRING",
+            "count": 1, "trigger_price_ticks": 420, "held_reason": "EXCHANGE_CANCEL_ONLY"}));
+        assert_eq!(held["held_reason"], "EXCHANGE_CANCEL_ONLY", "a held trigger says why it is waiting");
         assert!(frame.get("user_id").is_none(), "the user id never leaves the gateway");
         // Ordinary orders keep their exact shape.
         let plain = order_update_frame(&json!({"order_id": "ord_1", "status": "OPEN", "count": 1}));
