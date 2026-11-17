@@ -76,11 +76,93 @@ pub(crate) fn crosses(direction: &str, last_price_ticks: i64, trigger_price_tick
     }
 }
 
-/// Reasons a stored trigger's refusal is worth retrying for a short while instead of failing.
-fn retryable(code: &str, http_status: Option<u16>) -> bool {
-    code == "MARKET_NOT_AVAILABLE"
-        || code.starts_with("EXCHANGE_")
-        || matches!(http_status, Some(502..=504))
+/// What to do with a fired trigger whose order was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The exchange is not accepting orders (`EXCHANGE_CANCEL_ONLY`, `EXCHANGE_CLOSED`). The
+    /// trigger has already been crossed, so it goes back to PENDING, marked as held, and fires as
+    /// soon as trading resumes, however long the halt lasts.
+    HoldForExchange,
+    /// A refusal that may clear up within seconds (empty book for a market order, a service
+    /// restarting): retried for `RETRY_WINDOW_SECS`, then rejected.
+    RetryBriefly,
+    /// Nothing will change by trying again: rejected now.
+    Final,
+}
+
+/// The ledger's refusal surfaces as HTTP 502 `INTERNAL` with "insufficient funds" in the message
+/// (decided 12 Nov 2026 not to change the status). It is permanent for this order.
+pub(crate) fn is_insufficient_funds(code: &str, http_status: Option<u16>, message: &str) -> bool {
+    code == "INSUFFICIENT_FUNDS"
+        || (matches!(http_status, Some(502)) && message.to_ascii_lowercase().contains("insufficient funds"))
+}
+
+pub(crate) fn classify_refusal(code: &str, http_status: Option<u16>, message: &str) -> Refusal {
+    if code.starts_with("EXCHANGE_") {
+        Refusal::HoldForExchange
+    } else if is_insufficient_funds(code, http_status, message) {
+        Refusal::Final
+    } else if code == "MARKET_NOT_AVAILABLE" || matches!(http_status, Some(502..=504)) {
+        Refusal::RetryBriefly
+    } else {
+        Refusal::Final
+    }
+}
+
+/// The code recorded on a rejected trigger: insufficient funds gets its own stable code instead
+/// of the gateway's generic `INTERNAL`.
+fn reject_code_for(code: &str, http_status: Option<u16>, message: &str) -> String {
+    if is_insufficient_funds(code, http_status, message) {
+        "INSUFFICIENT_FUNDS".to_owned()
+    } else if code.is_empty() {
+        "NO_ORDER_RETURNED".to_owned()
+    } else {
+        code.to_owned()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Heartbeat: lets operators see that the engine is alive (GET /v1/health/overview, /metrics).
+// ---------------------------------------------------------------------------
+
+/// Unix milliseconds of the engine's start and of its last successful pass (0 = never).
+static ENGINE_STARTED_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static LAST_TICK_OK_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// A pass runs every 500 ms; five seconds without one means the engine has stopped or is stuck.
+pub(crate) const HEARTBEAT_STALE_MS: i64 = 5_000;
+
+fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+/// Milliseconds since the last successful pass, or `None` if there has not been one.
+pub(crate) fn heartbeat_age_ms() -> Option<i64> {
+    match LAST_TICK_OK_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        last => Some((now_ms() - last).max(0)),
+    }
+}
+
+/// `(healthy, message)` for the health overview. A freshly started engine gets one stale
+/// period of grace before "never ran" counts as unhealthy.
+pub(crate) fn heartbeat_status(started_ms: i64, last_ok_ms: i64, now: i64) -> (bool, String) {
+    if started_ms == 0 {
+        return (false, "trigger engine has not started".to_owned());
+    }
+    if last_ok_ms == 0 {
+        let up = now - started_ms;
+        return (up <= HEARTBEAT_STALE_MS, format!("no successful pass yet ({}s since start)", up / 1000));
+    }
+    let age = (now - last_ok_ms).max(0);
+    (age <= HEARTBEAT_STALE_MS, format!("last successful pass {:.1}s ago", age as f64 / 1000.0))
+}
+
+pub(crate) fn heartbeat_now() -> (bool, String) {
+    heartbeat_status(
+        ENGINE_STARTED_MS.load(std::sync::atomic::Ordering::Relaxed),
+        LAST_TICK_OK_MS.load(std::sync::atomic::Ordering::Relaxed),
+        now_ms(),
+    )
 }
 
 fn on_grid(price_ticks: i64, min_ticks: i64, max_ticks: i64, tick_size: i64) -> bool {
@@ -147,6 +229,8 @@ fn trigger_json(row: &sqlx::postgres::PgRow) -> Value {
         "reduce_only": order["reduce_only"],
         "stp": order["stp"],
         "status": format!("TRIGGER_{status}"),
+        // Set while a crossed trigger waits for the exchange to reopen (e.g. EXCHANGE_CANCEL_ONLY).
+        "held_reason": row.try_get::<Option<String>, _>("held_reason").ok().flatten(),
         "fired_order_id": row.get::<Option<String>, _>("fired_order_id"),
         "reject_code": row.get::<Option<String>, _>("reject_code").unwrap_or_default(),
         "last_price_ticks": row.get::<Option<i64>, _>("last_price_ticks"),
@@ -160,7 +244,7 @@ fn trigger_json(row: &sqlx::postgres::PgRow) -> Value {
 }
 
 const SELECT_TRIGGER: &str = "SELECT trigger_id, client_order_id, user_id, ticker, side, action, order_type, trigger_price_ticks, \
-     trigger_direction, price_ticks, count, order_json, status, fired_order_id, reject_code, last_price_ticks, \
+     trigger_direction, price_ticks, count, order_json, status, fired_order_id, reject_code, held_reason, last_price_ticks, \
      created_at, updated_at, fired_at, expires_at FROM orders.trigger_orders";
 
 fn db_error(error: sqlx::Error) -> Response {
@@ -513,6 +597,7 @@ struct Claimed {
 /// Runs for the life of the gateway. Safe with several gateways: rows are claimed with
 /// `FOR UPDATE SKIP LOCKED`, and a fired order is idempotent on `trigger:<id>`.
 pub(crate) async fn run_trigger_engine(state: AppState) {
+    ENGINE_STARTED_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
     let mut ticker = tokio::time::interval(TICK);
     let mut failures = 0u32;
     let mut ticks = 0u64;
@@ -528,7 +613,10 @@ pub(crate) async fn run_trigger_engine(state: AppState) {
             }
         }
         match tick(&state).await {
-            Ok(()) => failures = 0,
+            Ok(()) => {
+                failures = 0;
+                LAST_TICK_OK_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+            }
             Err(error) => {
                 failures += 1;
                 if failures == 1 || failures % 120 == 0 {
@@ -569,6 +657,13 @@ async fn tick(state: &AppState) -> Result<(), String> {
     .await
     .map_err(sql)?;
 
+    // While the exchange is not OPEN nothing is claimed: an order could not be placed anyway, and
+    // claiming would only burn the retry window. Triggers stay PENDING (held ones keep their
+    // `held_reason`) and are picked up on the first pass after trading resumes.
+    if expansion::exchange_now(pool).await.mode != sarvex_domain::exchange::ExchangeMode::Open {
+        return Ok(());
+    }
+
     // Triggers whose price has been reached. Comparing with the current last price also catches
     // anything crossed while the gateway was down.
     let tickers: Vec<String> = sqlx::query_scalar(
@@ -582,13 +677,16 @@ async fn tick(state: &AppState) -> Result<(), String> {
         let Some(last) = last_trade_price(pool, &ticker).await.map_err(sql)? else {
             continue;
         };
+        // A held trigger was crossed before the halt: it fires now whatever the price is, exactly
+        // as it would have if the exchange had stayed open.
         let rows = sqlx::query(
             "UPDATE orders.trigger_orders SET status = 'FIRING', first_claimed_at = now(), next_attempt_at = now() + make_interval(secs => $3), \
-                    last_price_ticks = $2, updated_at = now() \
+                    last_price_ticks = $2, held_reason = NULL, updated_at = now() \
              WHERE trigger_id IN ( \
                SELECT trigger_id FROM orders.trigger_orders \
                 WHERE ticker = $1 AND status = 'PENDING' \
-                  AND ((trigger_direction = 'LTE' AND $2 <= trigger_price_ticks) OR (trigger_direction = 'GTE' AND $2 >= trigger_price_ticks)) \
+                  AND (held_reason IS NOT NULL \
+                       OR (trigger_direction = 'LTE' AND $2 <= trigger_price_ticks) OR (trigger_direction = 'GTE' AND $2 >= trigger_price_ticks)) \
                 ORDER BY created_at LIMIT 50 FOR UPDATE SKIP LOCKED) \
              RETURNING trigger_id, user_id, order_json, api_key_id, key_limits_json",
         )
@@ -677,22 +775,28 @@ async fn fire(state: &AppState, item: Claimed) {
         &format!("trigger:{}", item.trigger_id),
     )
     .await;
-    let (code, http_status, order_id) = match outcome {
+    let (code, http_status, message, order_id) = match outcome {
         Ok((value, _)) => {
             let code = value["reject_code"].as_str().unwrap_or("").to_owned();
+            let message = value["reject_reason"].as_str().unwrap_or("").to_owned();
             let order_id = value["order"]["order_id"].as_str().map(str::to_owned);
-            (code, None, order_id)
+            (code, None, message, order_id)
         }
         Err(response) => {
             let status = response.status().as_u16();
             let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
                 .await
                 .unwrap_or_default();
-            let code = serde_json::from_slice::<Value>(&body)
-                .ok()
+            let parsed = serde_json::from_slice::<Value>(&body).ok();
+            let code = parsed
+                .as_ref()
                 .and_then(|v| v["error"]["code"].as_str().map(str::to_owned))
                 .unwrap_or_else(|| format!("HTTP_{status}"));
-            (code, Some(status), None)
+            let message = parsed
+                .as_ref()
+                .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            (code, Some(status), message, None)
         }
     };
 
@@ -718,35 +822,57 @@ async fn fire(state: &AppState, item: Claimed) {
             return;
         }
     }
-    // A refusal that may clear up (empty book for a market order, exchange paused, a service
-    // restarting) is retried for a minute; anything else, or running out of time, rejects it.
-    let may_retry = retryable(&code, http_status);
-    let still_in_window: bool = sqlx::query_scalar(
-        "SELECT first_claimed_at > now() - make_interval(secs => $2) FROM orders.trigger_orders WHERE trigger_id = $1",
-    )
-    .bind(&item.trigger_id)
-    .bind(RETRY_WINDOW_SECS as f64)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or(false);
-    if may_retry && still_in_window {
-        let _ = sqlx::query(
-            "UPDATE orders.trigger_orders SET next_attempt_at = now() + make_interval(secs => $2), reject_code = $3, updated_at = now() WHERE trigger_id = $1",
-        )
-        .bind(&item.trigger_id)
-        .bind(RETRY_DELAY_SECS as f64)
-        .bind(&code)
-        .execute(pool)
-        .await;
-    } else {
-        reject(if code.is_empty() {
-            "NO_ORDER_RETURNED".to_owned()
-        } else {
-            code
-        })
-        .await;
+    match classify_refusal(&code, http_status, &message) {
+        Refusal::HoldForExchange => {
+            // Crossed, but the exchange is halted. Back to PENDING and held: it is not lost, it
+            // fires on the first pass after trading resumes (no retry window applies), and while
+            // held it can be cancelled like any pending trigger.
+            let held = sqlx::query(
+                "UPDATE orders.trigger_orders SET status = 'PENDING', held_reason = $2, next_attempt_at = NULL, first_claimed_at = NULL, updated_at = now() \
+                 WHERE trigger_id = $1 AND status = 'FIRING'",
+            )
+            .bind(&item.trigger_id)
+            .bind(&code)
+            .execute(pool)
+            .await;
+            if matches!(held, Ok(result) if result.rows_affected() > 0) {
+                let ticker = item.order["ticker"].as_str().unwrap_or("").to_owned();
+                crate::notifications::notify(
+                    pool,
+                    &item.user_id,
+                    "TRIGGER_HELD",
+                    "Trigger held",
+                    &format!("Your trigger on {ticker} was reached while the exchange is not accepting orders ({code}). It will be placed as soon as trading resumes."),
+                    json!({"trigger_id": item.trigger_id, "ticker": ticker, "held_reason": code}),
+                )
+                .await;
+            }
+        }
+        Refusal::RetryBriefly => {
+            let still_in_window: bool = sqlx::query_scalar(
+                "SELECT first_claimed_at > now() - make_interval(secs => $2) FROM orders.trigger_orders WHERE trigger_id = $1",
+            )
+            .bind(&item.trigger_id)
+            .bind(RETRY_WINDOW_SECS as f64)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+            if still_in_window {
+                let _ = sqlx::query(
+                    "UPDATE orders.trigger_orders SET next_attempt_at = now() + make_interval(secs => $2), reject_code = $3, updated_at = now() WHERE trigger_id = $1",
+                )
+                .bind(&item.trigger_id)
+                .bind(RETRY_DELAY_SECS as f64)
+                .bind(&code)
+                .execute(pool)
+                .await;
+            } else {
+                reject(reject_code_for(&code, http_status, &message)).await;
+            }
+        }
+        Refusal::Final => reject(reject_code_for(&code, http_status, &message)).await,
     }
 }
 
@@ -827,13 +953,38 @@ mod tests {
     }
 
     #[test]
-    fn only_transient_refusals_are_retried() {
-        assert!(retryable("MARKET_NOT_AVAILABLE", None));
-        assert!(retryable("EXCHANGE_CLOSED", Some(503)));
-        assert!(retryable("HTTP_503", Some(503)));
-        assert!(!retryable("INSUFFICIENT_FUNDS", None));
-        assert!(!retryable("POSITION_LIMIT_EXCEEDED", None));
-        assert!(!retryable("KEY_LIMIT_EXCEEDED", Some(403)));
+    fn refusals_are_classified() {
+        // A halt holds the trigger instead of rejecting it, however long it lasts.
+        assert_eq!(classify_refusal("EXCHANGE_CANCEL_ONLY", Some(503), ""), Refusal::HoldForExchange);
+        assert_eq!(classify_refusal("EXCHANGE_CLOSED", Some(503), ""), Refusal::HoldForExchange);
+        // Transient refusals are retried briefly.
+        assert_eq!(classify_refusal("MARKET_NOT_AVAILABLE", Some(400), ""), Refusal::RetryBriefly);
+        assert_eq!(classify_refusal("UNAVAILABLE", Some(503), "risk-svc restarting"), Refusal::RetryBriefly);
+        assert_eq!(classify_refusal("INTERNAL", Some(502), "ledger timeout"), Refusal::RetryBriefly);
+        assert_eq!(classify_refusal("DEADLINE_EXCEEDED", Some(504), ""), Refusal::RetryBriefly);
+        // Insufficient funds is a 502 but permanent: rejected at once, with its own code.
+        assert_eq!(classify_refusal("INTERNAL", Some(502), "hold placement failed: insufficient funds"), Refusal::Final);
+        assert_eq!(classify_refusal("INTERNAL", Some(502), "Insufficient Funds"), Refusal::Final, "case-insensitive");
+        assert_eq!(reject_code_for("INTERNAL", Some(502), "insufficient funds"), "INSUFFICIENT_FUNDS");
+        assert_eq!(reject_code_for("HOLD_FAILED", None, "insufficient funds"), "HOLD_FAILED", "only the 502 form is renamed");
+        assert_eq!(reject_code_for("", None, ""), "NO_ORDER_RETURNED");
+        // Everything else is final.
+        assert_eq!(classify_refusal("KEY_LIMIT_EXCEEDED", Some(403), ""), Refusal::Final);
+        assert_eq!(classify_refusal("POSITION_LIMIT_EXCEEDED", None, ""), Refusal::Final);
+        assert_eq!(classify_refusal("CONTRACT_NOT_OPEN", None, ""), Refusal::Final);
+    }
+
+    #[test]
+    fn heartbeat_reports_a_stalled_engine() {
+        let now = 1_800_000_000_000;
+        assert!(!heartbeat_status(0, 0, now).0, "never started");
+        assert!(heartbeat_status(now - 2_000, 0, now).0, "just started: grace period");
+        assert!(!heartbeat_status(now - 60_000, 0, now).0, "started a minute ago and never completed a pass");
+        assert!(heartbeat_status(now - 60_000, now - 400, now).0);
+        let (healthy, message) = heartbeat_status(now - 60_000, now - 30_000, now);
+        assert!(!healthy, "no pass for 30 s");
+        assert!(message.contains("30.0s"), "{message}");
+        assert!(heartbeat_status(now - 60_000, now - HEARTBEAT_STALE_MS, now).0, "the boundary counts as healthy");
     }
 
     #[test]

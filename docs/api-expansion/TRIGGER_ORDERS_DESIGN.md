@@ -59,15 +59,22 @@ A trigger stuck in FIRING for more than 60 s is retried.
 **D5a. A trigger already reached is refused** at placement with `400 TRIGGER_ALREADY_CROSSED`,
 because it would otherwise fire on the next tick. A market with no trades yet accepts any trigger.
 
-**D6. Failure is explicit.** If the fired order is rejected (no funds, position limit, exchange
-not OPEN, no quote for a market order) the trigger becomes `REJECTED` with the reject code, and
-the `orders` WebSocket channel carries it. A trigger is never silently retried against a price
-that has moved on, with one exception: `MARKET_NOT_AVAILABLE` (empty book) is retried for up to
-60 s, then rejected, because a stop that cannot find a quote is the dangerous case.
+**D6. Failure is explicit; a halt is not a failure.** (Revised 16 Nov 2026, see
+`FIXES_2026-11-16.md`.) What happens when the fired order is refused depends on why:
+
+| Refusal | Outcome |
+|---|---|
+| `EXCHANGE_CANCEL_ONLY`, `EXCHANGE_CLOSED` | **Held.** Back to `PENDING` with `held_reason` set; fires on the first pass after trading resumes, whatever the price, however long the halt. Notification `TRIGGER_HELD`. |
+| `MARKET_NOT_AVAILABLE`, other HTTP 502–504 | Retried every 2 s for up to 60 s, then `REJECTED`. |
+| Insufficient funds (HTTP 502 `INTERNAL` "insufficient funds") | `REJECTED` at once with `INSUFFICIENT_FUNDS`. |
+| Anything else (position limit, key cap, contract not open, …) | `REJECTED` at once with the code. |
+
+While the exchange is not `OPEN` the engine claims nothing, so a halt does not burn retries.
+A rejected trigger is reported on the `orders` WebSocket channel and as a notification.
 
 **D7. Expiry and cancellation.** `expires_at` (optional) turns a PENDING trigger into
 `EXPIRED`. `POST /v1/orders/{trg_…}/cancel`, `cancel-all`, `cancel-batch`, the dead man's switch
-and a contract leaving OPEN all cancel PENDING triggers. Cancelling a trigger never touches the
+and a contract leaving OPEN all cancel PENDING triggers, held ones included. Cancelling a trigger never touches the
 position.
 
 **D8. Limits.** At most 50 PENDING triggers per user and 20 per user per ticker (configurable),

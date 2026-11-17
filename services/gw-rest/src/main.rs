@@ -405,6 +405,17 @@ async fn health_overview() -> impl IntoResponse {
         ("gw-ws", "backend", "gw-ws:8082"),
         ("trade-bots", "backend", "trade-bots:8090"),
     ];
+    // The trigger engine runs inside this gateway; a stalled engine means stops are not firing.
+    let (trigger_engine_ok, trigger_engine_message) = triggers::heartbeat_now();
+    items.push(HealthItem {
+        name: "trigger-engine".to_owned(),
+        kind: "backend".to_owned(),
+        status: if trigger_engine_ok { "running" } else { "not_running" }.to_owned(),
+        message: trigger_engine_message,
+        target: "gw-rest".to_owned(),
+        latency_ms: 0,
+        checked_at: checked_at.clone(),
+    });
     let mut checks = JoinSet::new();
     for (name, kind, target) in targets {
         checks.spawn(probe_health(
@@ -460,6 +471,10 @@ async fn metrics(State(state): State<AppState>) -> Response {
     let pool = &state.pool;
     sarvex_runtime::metrics::gauge(&mut body, "sarvex_db_pool_connections", "Open database connections.", "service=\"gw-rest\"", pool.size());
     sarvex_runtime::metrics::gauge(&mut body, "sarvex_db_pool_idle_connections", "Idle database connections.", "service=\"gw-rest\"", pool.num_idle());
+    // Alert when this is above 5 (or when the series is -1: the engine has never completed a pass).
+    let age = triggers::heartbeat_age_ms().map(|ms| ms as f64 / 1000.0).unwrap_or(-1.0);
+    sarvex_runtime::metrics::gauge(&mut body, "sarvex_trigger_engine_last_pass_age_seconds", "Seconds since the trigger engine last completed a pass (-1 = never).", "service=\"gw-rest\"", format!("{age:.3}"));
+    sarvex_runtime::metrics::gauge(&mut body, "sarvex_trigger_engine_up", "1 when the trigger engine completed a pass in the last 5 seconds.", "service=\"gw-rest\"", u8::from(triggers::heartbeat_now().0));
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 

@@ -40,6 +40,7 @@ run_sql /migrations/000027_trigger_orders.up.sql
 run_sql /migrations/000028_notifications.up.sql
 run_sql /migrations/000029_rfq_listing.up.sql
 run_sql /migrations/000030_admin_panel.up.sql
+run_sql /migrations/000031_trigger_hold.up.sql
 # The seeds above re-upsert contract terms on every start, which undoes the cross-margin backfill; re-apply it (idempotent).
 run_sql /migrations/proposals/proposed_payoff_rules.sql
 run_sql /migrations/proposals/proposed_source_alignment.sql
