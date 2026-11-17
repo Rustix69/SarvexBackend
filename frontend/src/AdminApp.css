@@ -62,3 +62,7 @@ html, body { background: #111113; margin: 0; }
   .adm-page { padding:16px 12px 38px; }
 }
 .adm-updated { margin:32px 0 0; }
+
+.adm-form { display:flex; flex-direction:column; gap:14px; }
+.adm-codes { background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:12px; margin:0; font-family:'Geist Mono',monospace; font-size:14px; line-height:1.7; user-select:all; }
+.adm-key { display:block; background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:10px 12px; font-family:'Geist Mono',monospace; font-size:15px; letter-spacing:1px; word-break:break-all; user-select:all; }

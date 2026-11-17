@@ -228,6 +228,10 @@ services:
       ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
       ADMIN_CORS_ORIGINS: ${ADMIN_CORS_ORIGINS:-https://sarvaex.com,https://www.sarvaex.com}
+      # Two-factor: 64 hex characters (openssl rand -hex 32). Without it nobody can turn two-factor on.
+      ADMIN_TOTP_KEY: ${ADMIN_TOTP_KEY:-}
+      # Optional comma-separated addresses/CIDRs allowed to reach the admin API (empty = anyone).
+      ADMIN_IP_ALLOWLIST: ${ADMIN_IP_ALLOWLIST:-}
       HTTP_PORT: 8090
       RUST_LOG: info
     depends_on:

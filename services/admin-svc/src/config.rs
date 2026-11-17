@@ -1,6 +1,7 @@
 //! Settings read from the environment. The service refuses to start with a missing or short JWT
 //! secret rather than run with a guessable one.
 
+use crate::totp::{self, Cidr};
 use anyhow::{bail, Result};
 use std::env;
 
@@ -18,10 +19,17 @@ pub struct Config {
     pub bootstrap_password: Option<String>,
     /// Login attempts allowed per client address per minute.
     pub login_per_minute: u32,
+    /// AES-256 key (64 hex characters) that protects stored two-factor secrets. Without it nobody can enrol.
+    pub totp_key: Option<[u8; 32]>,
+    /// Only these networks may reach the admin API. Empty means anyone (the sign-in still applies).
+    pub ip_allowlist: Vec<Cidr>,
 }
 
 fn non_empty(name: &str) -> Option<String> {
-    env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+    env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
 }
 
 impl Config {
@@ -44,13 +52,36 @@ impl Config {
         if cors_origins.iter().any(|o| o == "*") {
             bail!("ADMIN_CORS_ORIGINS must list origins explicitly, never *");
         }
+        let totp_key = match non_empty("ADMIN_TOTP_KEY") {
+            Some(hex) => Some(totp::parse_key(&hex).ok_or_else(|| {
+                anyhow::anyhow!("ADMIN_TOTP_KEY must be exactly 64 hex characters (32 bytes)")
+            })?),
+            None => None,
+        };
+        let mut ip_allowlist = Vec::new();
+        for entry in non_empty("ADMIN_IP_ALLOWLIST")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            ip_allowlist.push(Cidr::parse(entry).ok_or_else(|| {
+                anyhow::anyhow!("ADMIN_IP_ALLOWLIST: '{entry}' is not an address or CIDR range")
+            })?);
+        }
         Ok(Self {
             jwt_secret,
-            jwt_ttl_secs: non_empty("ADMIN_JWT_TTL_SECONDS").and_then(|v| v.parse().ok()).unwrap_or(28_800),
+            jwt_ttl_secs: non_empty("ADMIN_JWT_TTL_SECONDS")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(28_800),
             cors_origins,
             bootstrap_username: non_empty("ADMIN_BOOTSTRAP_USERNAME"),
             bootstrap_password: non_empty("ADMIN_BOOTSTRAP_PASSWORD"),
-            login_per_minute: non_empty("ADMIN_LOGIN_PER_MINUTE").and_then(|v| v.parse().ok()).unwrap_or(10),
+            login_per_minute: non_empty("ADMIN_LOGIN_PER_MINUTE")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10),
+            totp_key,
+            ip_allowlist,
         })
     }
 
@@ -63,6 +94,8 @@ impl Config {
             bootstrap_username: None,
             bootstrap_password: None,
             login_per_minute: 1_000,
+            totp_key: Some([7u8; 32]),
+            ip_allowlist: Vec::new(),
         }
     }
 }

@@ -51,20 +51,38 @@ function Brand() {
 function Login({ onSignedIn }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [mfaToken, setMfaToken] = useState('')
+  const [code, setCode] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+
+  const finish = (data) => {
+    storage.set(data.token)
+    onSignedIn(data.token, data.operator)
+  }
 
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true)
     setError('')
     try {
-      const data = await api('/admin/v1/auth/login', { method: 'POST', body: { username, password } })
-      storage.set(data.token)
-      onSignedIn(data.token, data.operator)
+      if (mfaToken) {
+        finish(await api('/admin/v1/auth/login/mfa', { method: 'POST', body: { mfa_token: mfaToken, code } }))
+      } else {
+        const data = await api('/admin/v1/auth/login', { method: 'POST', body: { username, password } })
+        if (data.mfa_required) {
+          setMfaToken(data.mfa_token)
+          setPassword('')
+        } else {
+          finish(data)
+        }
+      }
     } catch (err) {
       setError(err.message)
-      setPassword('')
+      setCode('')
+      if (!mfaToken) setPassword('')
+      // The code step's token lasts five minutes; when it has expired, start again from the password.
+      if (mfaToken && err.status === 401 && /expired/i.test(err.message)) setMfaToken('')
     } finally {
       setBusy(false)
     }
@@ -74,15 +92,27 @@ function Login({ onSignedIn }) {
     <main className="adm adm-center">
       <form className="adm-card adm-login" onSubmit={submit}>
         <Brand />
-        <p className="adm-muted">Operators only.</p>
-        <label>Username
-          <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
-        </label>
-        <label>Password
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
-        </label>
+        {mfaToken ? (
+          <>
+            <p className="adm-muted">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
+            <label>Code
+              <input value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" inputMode="text" autoFocus required />
+            </label>
+          </>
+        ) : (
+          <>
+            <p className="adm-muted">Operators only.</p>
+            <label>Username
+              <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
+            </label>
+            <label>Password
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+            </label>
+          </>
+        )}
         {error && <p className="adm-error" role="alert">{error}</p>}
-        <button type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+        <button type="submit" disabled={busy}>{busy ? 'Signing in…' : mfaToken ? 'Verify' : 'Sign in'}</button>
+        {mfaToken && <button type="button" className="adm-ghost" onClick={() => { setMfaToken(''); setCode(''); setError('') }}>Back</button>}
       </form>
     </main>
   )
@@ -139,6 +169,113 @@ function PasswordDialog({ token, onClose }) {
   )
 }
 
+function TwoFactorDialog({ token, enabled, onChanged, onClose }) {
+  const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const [setup, setSetup] = useState(null) // { secret, otpauth_uri } while enrolling
+  const [recovery, setRecovery] = useState(null) // shown once after enabling
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const run = async (fn) => {
+    setBusy(true)
+    setError('')
+    try { await fn() } catch (err) { setError(err.message) } finally { setBusy(false) }
+  }
+
+  const start = (e) => {
+    e.preventDefault()
+    run(async () => {
+      setSetup(await api('/admin/v1/auth/totp/setup', { method: 'POST', token, body: { password } }))
+      setPassword('')
+    })
+  }
+  const confirm = (e) => {
+    e.preventDefault()
+    run(async () => {
+      const data = await api('/admin/v1/auth/totp/enable', { method: 'POST', token, body: { code } })
+      setRecovery(data.recovery_codes)
+      setSetup(null)
+      setCode('')
+      onChanged(true)
+    })
+  }
+  const turnOff = (e) => {
+    e.preventDefault()
+    run(async () => {
+      await api('/admin/v1/auth/totp/disable', { method: 'POST', token, body: { password, code } })
+      onChanged(false)
+      onClose()
+    })
+  }
+
+  let body
+  if (recovery) {
+    body = (
+      <>
+        <p>Two-factor sign-in is on. Save these recovery codes somewhere safe. Each works once if you lose your phone. They are not shown again.</p>
+        <pre className="adm-codes">{recovery.join('\n')}</pre>
+        <button type="button" onClick={onClose}>I have saved them</button>
+      </>
+    )
+  } else if (setup) {
+    body = (
+      <form className="adm-form" onSubmit={confirm}>
+        <p>Add this key to an authenticator app (Google Authenticator, 1Password, Authy): choose "enter a setup key", type the key below, time-based.</p>
+        <code className="adm-key">{setup.secret.match(/.{1,4}/g).join(' ')}</code>
+        <label>Code from the app
+          <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" autoFocus required />
+        </label>
+        {error && <p className="adm-error" role="alert">{error}</p>}
+        <div className="adm-row">
+          <button type="submit" disabled={busy}>Turn on</button>
+          <button type="button" className="adm-ghost" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    )
+  } else if (enabled) {
+    body = (
+      <form className="adm-form" onSubmit={turnOff}>
+        <p>Two-factor sign-in is on. To turn it off, enter your password and a current code (or a recovery code).</p>
+        <label>Password
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+        </label>
+        <label>Code
+          <input value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required />
+        </label>
+        {error && <p className="adm-error" role="alert">{error}</p>}
+        <div className="adm-row">
+          <button type="submit" disabled={busy}>Turn off</button>
+          <button type="button" className="adm-ghost" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    )
+  } else {
+    body = (
+      <form className="adm-form" onSubmit={start}>
+        <p>Two-factor sign-in asks for a code from your phone after the password. Enter your password to begin.</p>
+        <label>Password
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus required />
+        </label>
+        {error && <p className="adm-error" role="alert">{error}</p>}
+        <div className="adm-row">
+          <button type="submit" disabled={busy}>Continue</button>
+          <button type="button" className="adm-ghost" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    )
+  }
+
+  return (
+    <div className="adm-overlay" onClick={recovery ? undefined : onClose}>
+      <div className="adm-card adm-dialog" onClick={(e) => e.stopPropagation()}>
+        <h2>Two-factor sign-in</h2>
+        {body}
+      </div>
+    </div>
+  )
+}
+
 function Tile({ label, value, sub }) {
   return (
     <div className="adm-card adm-tile">
@@ -154,6 +291,8 @@ function Dashboard({ token, operator, onSignOut }) {
   const [error, setError] = useState('')
   const [internal, setInternal] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const [twoFactorOpen, setTwoFactorOpen] = useState(false)
+  const [twoFactorOn, setTwoFactorOn] = useState(!!operator?.totp_enabled)
 
   const load = useCallback(async () => {
     try {
@@ -183,6 +322,7 @@ function Dashboard({ token, operator, onSignOut }) {
           <label className="adm-check">
             <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} /> Include bots and test accounts
           </label>
+          <button className="adm-ghost" onClick={() => setTwoFactorOpen(true)}>Two-factor: {twoFactorOn ? 'on' : 'off'}</button>
           <button className="adm-ghost" onClick={() => setPasswordOpen(true)}>Change password</button>
           <button className="adm-ghost" onClick={onSignOut}>Sign out</button>
         </div>
@@ -222,6 +362,7 @@ function Dashboard({ token, operator, onSignOut }) {
         </>
       )}
       </main>
+      {twoFactorOpen && <TwoFactorDialog token={token} enabled={twoFactorOn} onChanged={setTwoFactorOn} onClose={() => setTwoFactorOpen(false)} />}
       {passwordOpen && <PasswordDialog token={token} onClose={() => setPasswordOpen(false)} />}
     </div>
   )
