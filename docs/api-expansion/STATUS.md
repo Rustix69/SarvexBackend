@@ -38,7 +38,7 @@ not built.
 | Item | Status | Notes |
 |---|---|---|
 | Exchange status endpoint and WebSocket channel | Live | |
-| Exchange mode switching (`order-router exchange-mode`) | Deployed, not exercised | Briefly stops order entry; test in a quiet window. |
+| Exchange mode switching (`order-router exchange-mode`) | Live, exercised 17 Nov | `CANCEL_ONLY` and back about 20 times during the halt test; orders were refused with `EXCHANGE_CANCEL_ONLY` and every reopen was confirmed. |
 | `cancel_on_disconnect` WebSocket operation | Deployed, not exercised | |
 
 ## Phase C: trigger orders (futures)
@@ -50,7 +50,7 @@ not built.
 | WebSocket updates for triggers | Live, tested | |
 | Attached take-profit/stop-loss on a parent order (OCO) | Left | Planned as v1.1. |
 | Trigger engine inside the order router | Not planned for now (16 Nov) | Stays in `gw-rest`; a heartbeat (`/metrics`, health overview, `ops/check_trigger_engine.sh`) shows if it stalls. Revisit if orders can reach the router without the gateway. |
-| Stops crossed during a halt | Fixed 16 Nov, built, not deployed | Held (`held_reason`) and fired when trading resumes, instead of rejected after 60 s. Migration `000031`. |
+| Stops crossed during a halt | Live since 17 Nov (migration `000031`, `gw-rest`, `gw-ws`). Hold path not seen live | Held (`held_reason`) and fired when trading resumes, instead of rejected after 60 s. Normal firing re-verified live. A live capture of the hold was tried (`ops/trigger_halt_test.py`, 10 attempts x 3 runs) but the race window is under 130 ms, below the timing jitter, so it was not caught. The hold logic is covered by the SQL-level hold-cycle test in `FIXES_2026-11-16.md` and the `gw-rest` unit tests. |
 | Mark-price triggers | Later | Triggers use the last trade price. |
 
 ## Phase D: agent safety and portfolio
@@ -109,7 +109,7 @@ written, they say "version 0.4.0 or newer") go live with the merge to main.
 
 ### 2. Exercise the paths that are deployed but have not been run on production
 
-- `order-router exchange-mode` (CANCEL_ONLY and back; briefly stops order entry, so pick a quiet moment).
+- ~~`order-router exchange-mode`~~ exercised 17 Nov (see the table above).
 - The order expiry sweeper (an order with `expires_at`).
 - `cancel_on_disconnect` on the WebSocket.
 - The dead man's switch actually **firing** (arm a short deadline and let it lapse).
