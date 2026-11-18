@@ -11,6 +11,10 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::new(pool, cfg)?;
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     tracing::info!(%port, "admin-svc listening");
-    axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>()).await?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

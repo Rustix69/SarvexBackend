@@ -33,6 +33,8 @@ entry = '''  admin-svc:
       ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-}
       ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
       ADMIN_CORS_ORIGINS: ${ADMIN_CORS_ORIGINS:-https://sarvaex.com,https://www.sarvaex.com}
+      ADMIN_TOTP_KEY: ${ADMIN_TOTP_KEY:-}
+      ADMIN_IP_ALLOWLIST: ${ADMIN_IP_ALLOWLIST:-}
       HTTP_PORT: 8090
       RUST_LOG: info
     ports:

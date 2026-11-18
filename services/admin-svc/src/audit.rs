@@ -75,7 +75,11 @@ pub async fn list(
             })
         })
         .collect();
-    let next_before = if items.len() as i64 == limit { items.last().and_then(|i| i["audit_id"].as_i64()) } else { None };
+    let next_before = if items.len() as i64 == limit {
+        items.last().and_then(|i| i["audit_id"].as_i64())
+    } else {
+        None
+    };
     Ok(Json(json!({"items": items, "next_before": next_before})))
 }
 

@@ -25,7 +25,8 @@ const NOTIONAL: &str =
     "(CASE WHEN c.kind = 'BINARY' THEN f.price_ticks * f.count * 10000 ELSE f.price_ticks * f.count * c.tick_value_micro END)";
 
 /// SQL fragment: user id is not an internal account.
-const NOT_INTERNAL: &str = "(u.user_id NOT LIKE 'u\\_bot\\_%' AND u.user_id NOT LIKE 'u\\_apitest\\_%')";
+const NOT_INTERNAL: &str =
+    "(u.user_id NOT LIKE 'u\\_bot\\_%' AND u.user_id NOT LIKE 'u\\_apitest\\_%')";
 
 pub async fn overview(
     State(state): State<AppState>,
@@ -36,17 +37,19 @@ pub async fn overview(
     let internal = query.include_internal;
 
     // Exchange mode.
-    let exchange = sqlx::query("SELECT effective_mode, in_maintenance, message FROM orders.exchange_status_now")
-        .fetch_optional(pool)
-        .await?
-        .map(|r| {
-            json!({
-                "mode": r.get::<String, _>("effective_mode"),
-                "in_maintenance": r.get::<bool, _>("in_maintenance"),
-                "message": r.get::<Option<String>, _>("message"),
-            })
+    let exchange = sqlx::query(
+        "SELECT effective_mode, in_maintenance, message FROM orders.exchange_status_now",
+    )
+    .fetch_optional(pool)
+    .await?
+    .map(|r| {
+        json!({
+            "mode": r.get::<String, _>("effective_mode"),
+            "in_maintenance": r.get::<bool, _>("in_maintenance"),
+            "message": r.get::<Option<String>, _>("message"),
         })
-        .unwrap_or(Value::Null);
+    })
+    .unwrap_or(Value::Null);
 
     // Users.
     let users_sql = format!(
@@ -55,14 +58,22 @@ pub async fn overview(
                 count(*) FILTER (WHERE u.created_at > now() - interval '7 days') AS new_7d \
          FROM auth.users u WHERE u.status = 'ACTIVE' AND ($1 OR {NOT_INTERNAL})"
     );
-    let u = sqlx::query(&users_sql).bind(internal).fetch_one(pool).await?;
+    let u = sqlx::query(&users_sql)
+        .bind(internal)
+        .fetch_one(pool)
+        .await?;
 
     // Trading activity over 24 hours and 7 days.
     // A fill counts when at least one side is a non-internal user (a bot trading with a customer is
     // real volume); active traders are the distinct non-internal parties.
     let activity_sql = |window: &str| {
-        let not_internal = |col: &str| format!("({col} NOT LIKE 'u\\_bot\\_%' AND {col} NOT LIKE 'u\\_apitest\\_%')");
-        let (maker_ok, taker_ok) = (not_internal("f.maker_user_id"), not_internal("f.taker_user_id"));
+        let not_internal = |col: &str| {
+            format!("({col} NOT LIKE 'u\\_bot\\_%' AND {col} NOT LIKE 'u\\_apitest\\_%')")
+        };
+        let (maker_ok, taker_ok) = (
+            not_internal("f.maker_user_id"),
+            not_internal("f.taker_user_id"),
+        );
         format!(
             "SELECT count(*) AS fills, COALESCE(sum({NOTIONAL}), 0)::bigint AS volume, \
                     COALESCE(sum(f.maker_fee_micro_usdc + f.taker_fee_micro_usdc), 0)::bigint AS fees, \
@@ -72,8 +83,14 @@ pub async fn overview(
              WHERE f.created_at > now() - interval '{window}' AND ($1 OR {maker_ok} OR {taker_ok})"
         )
     };
-    let day = sqlx::query(&activity_sql("24 hours")).bind(internal).fetch_one(pool).await?;
-    let week = sqlx::query(&activity_sql("7 days")).bind(internal).fetch_one(pool).await?;
+    let day = sqlx::query(&activity_sql("24 hours"))
+        .bind(internal)
+        .fetch_one(pool)
+        .await?;
+    let week = sqlx::query(&activity_sql("7 days"))
+        .bind(internal)
+        .fetch_one(pool)
+        .await?;
     let activity = |r: &sqlx::postgres::PgRow| {
         json!({
             "fills": r.get::<i64, _>("fills"),
@@ -94,7 +111,11 @@ pub async fn overview(
 
     // Contracts by state and kind.
     let mut contracts_by_state = Map::new();
-    for r in sqlx::query("SELECT state::text AS state, count(*) AS n FROM refdata.contracts GROUP BY 1").fetch_all(pool).await? {
+    for r in
+        sqlx::query("SELECT state::text AS state, count(*) AS n FROM refdata.contracts GROUP BY 1")
+            .fetch_all(pool)
+            .await?
+    {
         contracts_by_state.insert(r.get::<String, _>("state"), json!(r.get::<i64, _>("n")));
     }
     let mut contracts_by_kind = Map::new();
@@ -110,16 +131,21 @@ pub async fn overview(
         "SELECT COALESCE(sum(b.cash_micro_usdc), 0)::bigint AS cash, COALESCE(sum(b.held_micro_usdc), 0)::bigint AS held, count(*) AS accounts \
          FROM ledger.user_balances b JOIN auth.users u ON u.user_id = b.user_id WHERE $1 OR {NOT_INTERNAL}"
     );
-    let funds = sqlx::query(&funds_sql).bind(internal).fetch_one(pool).await?;
+    let funds = sqlx::query(&funds_sql)
+        .bind(internal)
+        .fetch_one(pool)
+        .await?;
 
     // Things that need a person to look at them.
     let mut attention: Vec<Value> = Vec::new();
     let mut flag = |code: &str, severity: &str, count: i64, text: &str| {
         if count > 0 {
-            attention.push(json!({"code": code, "severity": severity, "count": count, "message": text}));
+            attention
+                .push(json!({"code": code, "severity": severity, "count": count, "message": text}));
         }
     };
-    let count = |sql: &'static str| async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(pool).await };
+    let count =
+        |sql: &'static str| async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(pool).await };
     flag(
         "OPEN_PAST_CLOSE",
         "warning",
@@ -129,7 +155,8 @@ pub async fn overview(
     flag(
         "CLOSED_NOT_SETTLED",
         "info",
-        count("SELECT count(*) FROM refdata.contracts WHERE state IN ('CLOSED', 'RESOLVING')").await?,
+        count("SELECT count(*) FROM refdata.contracts WHERE state IN ('CLOSED', 'RESOLVING')")
+            .await?,
         "Closed contracts waiting to be settled",
     );
     flag(
