@@ -39,6 +39,7 @@ import TradingApiPage from './TradingApiPage'
 import CliPage from './CliPage'
 import { outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
 import './App.css'
+import { track } from './lib/telemetry'
 
 registerStyles('sarvexKlineTheme', {
   grid: {
@@ -341,6 +342,7 @@ function App() {
         setAccount({ userId: nextUserId, email: nextEmail, name: nextName })
         setToken(body.token)
         setAuthOpen(false)
+        track(mode === 'register' ? 'signup_complete' : 'login')
       } catch (err) {
         setError(err.message)
       } finally {
@@ -366,6 +368,7 @@ function App() {
     setAuthMode(mode)
     setAuthOpen(true)
     setError('')
+    if (mode === 'register') track('signup_start')
   }, [])
 
   const fetchMarketFills = useCallback(async (ticker) => {
@@ -502,6 +505,21 @@ function App() {
     selectedTickerRef.current = selectedTicker
     if (selectedTicker) refreshPublic().catch((err) => setError(err.message))
   }, [refreshPublic, selectedTicker])
+
+  // Product analytics (see lib/telemetry.js): which screen and which market people look at.
+  useEffect(() => {
+    track('page_view', { view: activeView })
+    if (activeView === 'trading-api' || activeView === 'cli' || activeView === 'websocket-playground') track('api_docs_view', { view: activeView })
+  }, [activeView])
+  useEffect(() => {
+    if (activeView === 'trade' && selectedTicker) track('market_view', { ticker: selectedTicker })
+  }, [activeView, selectedTicker])
+  useEffect(() => {
+    const length = searchQuery.trim().length
+    if (!length) return undefined
+    const timer = setTimeout(() => track('search', { query_length: length }), 1200)
+    return () => clearTimeout(timer)
+  }, [searchQuery])
 
   useEffect(() => {
     activeViewRef.current = activeView
@@ -725,6 +743,7 @@ function App() {
   }
 
   const handleDeposit = async () => {
+    track('deposit_click')
     setBusy(true)
     setError('')
     try {
@@ -854,6 +873,7 @@ function App() {
     setBusy(true)
     setError('')
     try {
+      track('order_submit', { ticker: payload.ticker, action: String(payload.action || ''), tif: String(payload.tif || '') })
       const result = await api('/v1/orders', {
         method: 'POST',
         headers: { 'Idempotency-Key': payload.client_order_id },
@@ -861,9 +881,11 @@ function App() {
       })
       const rejected = orderRejectMessage(result)
       if (rejected) throw new Error(rejected)
+      track('order_result', { ticker: payload.ticker, status: String(result?.order?.status || result?.status || 'ok') })
       setTradeConfirmation(buildTradeConfirmation(result?.order || result, payload))
       await refreshAll()
     } catch (err) {
+      track('order_result', { ticker: payload.ticker, status: 'error' })
       setError(err.message)
     } finally {
       setBusy(false)
@@ -1540,6 +1562,7 @@ function RequestForm({ api, authed, onLogin, onCreated }) {
       const created = await api('/v1/market-requests', { method: 'POST', body: JSON.stringify({ question: text, kind, category, source: source.trim() || null }) })
       setQuestion('')
       setSource('')
+      track('market_request_submit', { kind, category })
       setMessage({ tone: 'ok', text: `Request ${created.ref} received.` })
       onCreated?.(created)
     } catch (error) {
@@ -2489,6 +2512,9 @@ function TradeTicket({ market, bestBid, bestAsk, authed, busy, onTrade, preset, 
   const [amount, setAmount] = useState('10')
   // A price clicked in the book or a contract row: adopt it once per click.
   const [appliedPreset, setAppliedPreset] = useState(null)
+  useEffect(() => {
+    if (market?.ticker) track('trade_ticket_open', { ticker: market.ticker })
+  }, [market?.ticker])
   if (preset && preset.key !== appliedPreset) {
     setAppliedPreset(preset.key)
     setOutcome(preset.outcome)

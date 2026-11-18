@@ -49,6 +49,7 @@ mod admin_sync;
 mod expansion;
 mod notifications;
 mod rate_limit;
+mod telemetry;
 mod triggers;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use uuid::Uuid;
@@ -268,6 +269,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/health/overview", get(health_overview))
         .route("/v1/auth/register", post(register))
         .route("/v1/auth/login", post(login))
+        .route("/v1/telemetry", post(telemetry::ingest))
         .route("/v1/account/profile", get(get_profile))
         .route(
             "/v1/market-requests",

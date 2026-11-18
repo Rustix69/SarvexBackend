@@ -5,6 +5,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod overview;
+pub mod snapshots;
 pub mod totp;
 pub mod twofactor;
 
