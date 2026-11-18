@@ -286,10 +286,235 @@ function Tile({ label, value, sub }) {
   )
 }
 
+const ago = (iso) => {
+  if (!iso) return '—'
+  const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
+  if (s < 60) return `${s}s ago`
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  return `${Math.floor(s / 86400)}d ago`
+}
+const ORDER_SIDE = { 1: 'YES', 2: 'NO' }
+
+function Health({ token, onSignOut }) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+  const load = useCallback(async () => {
+    try { setData(await api('/admin/v1/system/health', { token })); setError('') }
+    catch (err) { if (err.status === 401) return onSignOut(); setError(err.message) }
+  }, [token, onSignOut])
+  useEffect(() => {
+    const first = setTimeout(load, 0)
+    const timer = setInterval(load, REFRESH_MS)
+    return () => { clearTimeout(first); clearInterval(timer) }
+  }, [load])
+  return (
+    <>
+      <h1 className="adm-h1">System health</h1>
+      {error && <p className="adm-error" role="alert">{error}</p>}
+      {!data && !error && <p className="adm-muted">Checking…</p>}
+      {data && (
+        <>
+          <section className="adm-grid adm-grid-sm">
+            {data.services.map((s) => (
+              <div key={s.name} className={`adm-card adm-svc ${s.ok ? 'ok' : 'down'}`}>
+                <strong>{s.name}</strong>
+                <div className="adm-muted adm-small">{s.ok ? `up, ${s.latency_ms} ms` : `DOWN (${s.detail})`}</div>
+              </div>
+            ))}
+          </section>
+          <section className="adm-card">
+            <h2>Queues</h2>
+            <table className="adm-table">
+              <thead><tr><th>Queue</th><th>Waiting</th><th>Failed</th><th>Oldest waiting</th></tr></thead>
+              <tbody>
+                {data.backlogs.map((b) => (
+                  <tr key={b.name}>
+                    <td>{b.name}</td>
+                    {b.error ? <td colSpan="3" className="adm-muted">unavailable</td> : (
+                      <>
+                        <td>{num(b.pending)}</td>
+                        <td className={b.failed > 0 ? 'adm-bad' : ''}>{num(b.failed)}</td>
+                        <td>{b.oldest_pending_age_s == null ? '—' : `${Math.round(b.oldest_pending_age_s)}s`}</td>
+                      </>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+          <section className="adm-card">
+            <h2>Position consumers (behind the newest fill)</h2>
+            <table className="adm-table">
+              <tbody>
+                {data.position_lag.map((c) => (
+                  <tr key={c.consumer}><td>{c.consumer}</td><td className={c.lag > 100 ? 'adm-bad' : ''}>{num(c.lag)} fills behind</td></tr>
+                ))}
+                {data.position_lag.length === 0 && <tr><td className="adm-muted">none</td></tr>}
+              </tbody>
+            </table>
+            {data.idempotency && <p className="adm-muted adm-small">Idempotency records: {num(data.idempotency.total)} stored, {num(data.idempotency.expired)} past expiry.</p>}
+          </section>
+          <p className="adm-muted adm-small adm-updated">Checked {new Date(data.checked_at).toLocaleTimeString()}; refreshes every {REFRESH_MS / 1000}s.</p>
+        </>
+      )}
+    </>
+  )
+}
+
+function UserProfile({ token, userId, onBack, onSignOut }) {
+  const [d, setD] = useState(null)
+  const [error, setError] = useState('')
+  const [tab, setTab] = useState('positions')
+  useEffect(() => {
+    let live = true
+    api(`/admin/v1/users/${encodeURIComponent(userId)}`, { token })
+      .then((r) => live && setD(r))
+      .catch((err) => { if (err.status === 401) onSignOut(); else if (live) setError(err.message) })
+    return () => { live = false }
+  }, [token, userId, onSignOut])
+  if (error) return <><button className="adm-ghost" onClick={onBack}>← Users</button><p className="adm-error">{error}</p></>
+  if (!d) return <p className="adm-muted">Loading…</p>
+  const a = d.account
+  const tabs = ['positions', 'orders', 'fills', 'api keys', 'usage', 'logins']
+  return (
+    <>
+      <button className="adm-ghost" onClick={onBack}>← Users</button>
+      <h1 className="adm-h1">{d.user_id} {a && <span className={`adm-pill ${a.status === 'ACTIVE' ? 'ok' : 'down'}`}>{a.status}</span>}</h1>
+      <p className="adm-muted">{a ? `${a.email} · joined ${new Date(a.created_at).toLocaleDateString()}` : 'Ledger-only account (bot or demo id), no sign-in record'}</p>
+      <section className="adm-grid adm-grid-sm">
+        <Tile label="Cash" value={usdc(d.balance?.cash_micro_usdc)} sub={`${usdc(d.balance?.held_micro_usdc)} held`} />
+        <Tile label="Lifetime volume" value={usdc(d.totals.volume_micro_usdc)} sub={`${num(d.totals.fills)} fills, ${num(d.totals.fills_30d)} in 30d`} />
+        <Tile label="Fees paid" value={usdc(d.totals.fees_micro_usdc)} />
+        {a && <Tile label="Last login" value={ago(a.last_login_at)} sub={`${a.last_ip || 'no IP'}${a.last_country ? ` · ${a.last_country}` : ''}`} />}
+        {a && <Tile label="Signed up from" value={a.signup_ip || '—'} sub={a.signup_country || undefined} />}
+      </section>
+      <div className="adm-tabs">
+        {tabs.map((t) => <button key={t} className={t === tab ? 'on' : ''} onClick={() => setTab(t)}>{t}</button>)}
+      </div>
+      <section className="adm-card adm-scroll">
+        {tab === 'positions' && (
+          <table className="adm-table"><thead><tr><th>Contract</th><th>Net qty</th><th>Updated</th></tr></thead><tbody>
+            {d.positions.map((p) => <tr key={p.ticker}><td>{p.ticker}</td><td>{num(p.net_qty)}</td><td>{ago(p.updated_at)}</td></tr>)}
+            {d.positions.length === 0 && <tr><td colSpan="3" className="adm-muted">No open positions.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'orders' && (
+          <table className="adm-table"><thead><tr><th>When</th><th>Contract</th><th>Side</th><th>Price</th><th>Filled</th><th>Status</th></tr></thead><tbody>
+            {d.orders.map((o) => <tr key={o.order_id}><td>{ago(o.created_at)}</td><td>{o.ticker}</td><td>{ORDER_SIDE[o.side] || o.side}</td><td>{o.price_ticks}</td><td>{num(o.filled_count)}/{num(o.count)}</td><td>{o.status}{o.reject_code ? ` (${o.reject_code})` : ''}</td></tr>)}
+            {d.orders.length === 0 && <tr><td colSpan="6" className="adm-muted">No orders.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'fills' && (
+          <table className="adm-table"><thead><tr><th>When</th><th>Contract</th><th>Price</th><th>Qty</th><th>Role</th><th>Fee</th></tr></thead><tbody>
+            {d.fills.map((f) => <tr key={f.fill_id}><td>{ago(f.created_at)}</td><td>{f.ticker}</td><td>{f.price_ticks}</td><td>{num(f.count)}</td><td>{f.was_maker ? 'maker' : 'taker'}</td><td>{usdc(f.fee_micro_usdc)}</td></tr>)}
+            {d.fills.length === 0 && <tr><td colSpan="6" className="adm-muted">No fills.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'api keys' && (
+          <table className="adm-table"><thead><tr><th>Prefix</th><th>Name</th><th>Scopes</th><th>Last used</th><th>State</th></tr></thead><tbody>
+            {d.api_keys.map((k) => <tr key={k.key_prefix}><td>{k.key_prefix}</td><td>{k.name}</td><td>{k.scopes.join(', ')}</td><td>{ago(k.last_used_at)}</td><td>{k.revoked_at ? 'revoked' : 'active'}</td></tr>)}
+            {d.api_keys.length === 0 && <tr><td colSpan="5" className="adm-muted">No API keys.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'usage' && (
+          <>
+            <table className="adm-table"><thead><tr><th>Day</th><th>Method</th><th>Requests</th></tr></thead><tbody>
+              {d.usage.map((u) => <tr key={u.day + u.auth_method}><td>{u.day}</td><td>{u.auth_method}</td><td>{num(u.requests)}</td></tr>)}
+              {d.usage.length === 0 && <tr><td colSpan="3" className="adm-muted">No requests recorded in the last 14 days.</td></tr>}
+            </tbody></table>
+            {d.errors.length > 0 && <p className="adm-muted adm-small">Errors (14d): {d.errors.map((e) => `${e.code} ×${num(e.count)}`).join(', ')}</p>}
+          </>
+        )}
+        {tab === 'logins' && (
+          <table className="adm-table"><thead><tr><th>When</th><th>Event</th><th>IP</th><th>Browser</th></tr></thead><tbody>
+            {d.events.map((e, i) => <tr key={i}><td>{ago(e.created_at)}</td><td>{e.event_type}</td><td>{e.ip || '—'}</td><td className="adm-small">{(e.user_agent || '').slice(0, 60)}</td></tr>)}
+            {d.events.length === 0 && <tr><td colSpan="4" className="adm-muted">No events.</td></tr>}
+          </tbody></table>
+        )}
+      </section>
+    </>
+  )
+}
+
+function Users({ token, onSignOut }) {
+  const [rows, setRows] = useState(null)
+  const [total, setTotal] = useState(0)
+  const [error, setError] = useState('')
+  const [q, setQ] = useState('')
+  const [kind, setKind] = useState('registered')
+  const [sort, setSort] = useState('created_at')
+  const [offset, setOffset] = useState(0)
+  const [selected, setSelected] = useState(null)
+  const LIMIT = 50
+  useEffect(() => {
+    if (selected) return undefined
+    let live = true
+    const t = setTimeout(() => {
+      const qs = new URLSearchParams({ type: kind, sort, limit: LIMIT, offset })
+      if (q.trim()) qs.set('q', q.trim())
+      api(`/admin/v1/users?${qs}`, { token })
+        .then((r) => { if (live) { setRows(r.items); setTotal(r.total); setError('') } })
+        .catch((err) => { if (err.status === 401) onSignOut(); else if (live) setError(err.message) })
+    }, 250)
+    return () => { live = false; clearTimeout(t) }
+  }, [token, q, kind, sort, offset, selected, onSignOut])
+  if (selected) return <UserProfile token={token} userId={selected} onBack={() => setSelected(null)} onSignOut={onSignOut} />
+  return (
+    <>
+      <h1 className="adm-h1">Users</h1>
+      <div className="adm-filters">
+        <input placeholder="Search user id or email" value={q} onChange={(e) => { setQ(e.target.value); setOffset(0) }} />
+        <select value={kind} onChange={(e) => { setKind(e.target.value); setOffset(0) }}>
+          <option value="registered">Registered users</option>
+          <option value="bots">Bots</option>
+          <option value="all">Everything</option>
+        </select>
+        <select value={sort} onChange={(e) => { setSort(e.target.value); setOffset(0) }}>
+          <option value="created_at">Newest first</option>
+          <option value="cash">Most cash</option>
+          <option value="last_active">Recently active</option>
+          <option value="user_id">User id</option>
+        </select>
+      </div>
+      {error && <p className="adm-error" role="alert">{error}</p>}
+      <section className="adm-card adm-scroll">
+        <table className="adm-table adm-click">
+          <thead><tr><th>User</th><th>Status</th><th>Cash</th><th>Open orders</th><th>Positions</th><th>Keys</th><th>Last active</th><th>Joined</th></tr></thead>
+          <tbody>
+            {(rows || []).map((u) => (
+              <tr key={u.user_id} onClick={() => setSelected(u.user_id)}>
+                <td><strong>{u.user_id}</strong><div className="adm-muted adm-small">{u.email || 'ledger-only'}</div></td>
+                <td>{u.status || '—'}</td>
+                <td>{usdc(u.cash_micro_usdc)}</td>
+                <td>{num(u.open_orders)}</td>
+                <td>{num(u.positions_open)}</td>
+                <td>{num(u.api_keys_active)}</td>
+                <td>{ago(u.last_active_at)}</td>
+                <td>{u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'}</td>
+              </tr>
+            ))}
+            {rows && rows.length === 0 && <tr><td colSpan="8" className="adm-muted">No users match.</td></tr>}
+          </tbody>
+        </table>
+      </section>
+      <div className="adm-pager">
+        <button className="adm-ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - LIMIT))}>Previous</button>
+        <span className="adm-muted adm-small">{total ? `${offset + 1}–${Math.min(offset + LIMIT, total)} of ${num(total)}` : '0'}</span>
+        <button className="adm-ghost" disabled={offset + LIMIT >= total} onClick={() => setOffset(offset + LIMIT)}>Next</button>
+      </div>
+    </>
+  )
+}
+
+const PAGES = [['overview', 'Overview'], ['users', 'Users'], ['health', 'System health']]
+
 function Dashboard({ token, operator, onSignOut }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [internal, setInternal] = useState(false)
+  const [page, setPage] = useState(() => { const h = window.location.hash.slice(1); return PAGES.some(([k]) => k === h) ? h : 'overview' })
+  const go = (k) => { setPage(k); window.history.replaceState(null, "", `#${k}`) }
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [twoFactorOpen, setTwoFactorOpen] = useState(false)
   const [twoFactorOn, setTwoFactorOn] = useState(!!operator?.totp_enabled)
@@ -305,10 +530,11 @@ function Dashboard({ token, operator, onSignOut }) {
   }, [token, internal, onSignOut])
 
   useEffect(() => {
+    if (page !== 'overview') return undefined
     const first = setTimeout(load, 0)
     const timer = setInterval(load, REFRESH_MS)
     return () => { clearTimeout(first); clearInterval(timer) }
-  }, [load])
+  }, [load, page])
 
   const ex = data?.exchange
   const states = data?.contracts?.by_state || {}
@@ -327,11 +553,17 @@ function Dashboard({ token, operator, onSignOut }) {
           <button className="adm-ghost" onClick={onSignOut}>Sign out</button>
         </div>
       </header>
+      <div className="adm-layout">
+      <nav className="adm-side">
+        {PAGES.map(([k, label]) => <button key={k} className={k === page ? 'on' : ''} onClick={() => go(k)}>{label}</button>)}
+      </nav>
       <main className="adm-page">
-      {error && <p className="adm-error" role="alert">{error}</p>}
-      {!data && !error && <p className="adm-muted">Loading…</p>}
+      {page === 'users' && <Users token={token} onSignOut={onSignOut} />}
+      {page === 'health' && <Health token={token} onSignOut={onSignOut} />}
+      {page === 'overview' && error && <p className="adm-error" role="alert">{error}</p>}
+      {page === 'overview' && !data && !error && <p className="adm-muted">Loading…</p>}
 
-      {data && (
+      {page === 'overview' && data && (
         <>
           <section className="adm-grid">
             <Tile label="Exchange" value={ex ? ex.mode : '—'} sub={ex?.in_maintenance ? 'In maintenance window' : ex?.message || undefined} />
@@ -362,6 +594,7 @@ function Dashboard({ token, operator, onSignOut }) {
         </>
       )}
       </main>
+      </div>
       {twoFactorOpen && <TwoFactorDialog token={token} enabled={twoFactorOn} onChanged={setTwoFactorOn} onClose={() => setTwoFactorOpen(false)} />}
       {passwordOpen && <PasswordDialog token={token} onClose={() => setPasswordOpen(false)} />}
     </div>

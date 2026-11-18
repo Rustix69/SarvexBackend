@@ -4,10 +4,12 @@ pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod health;
 pub mod overview;
 pub mod snapshots;
 pub mod totp;
 pub mod twofactor;
+pub mod users;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -65,6 +67,9 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/v1/auth/password", post(auth::change_password))
         .route("/admin/v1/overview", get(overview::overview))
         .route("/admin/v1/audit", get(audit::list))
+        .route("/admin/v1/users", get(users::list))
+        .route("/admin/v1/users/{user_id}", get(users::profile))
+        .route("/admin/v1/system/health", get(health::health))
         // Everything under /admin/v1 sits behind the optional IP allow-list; health checks do not.
         .layer(middleware::from_fn_with_state(
             state.clone(),

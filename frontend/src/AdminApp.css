@@ -66,3 +66,34 @@ html, body { background: #111113; margin: 0; }
 .adm-form { display:flex; flex-direction:column; gap:14px; }
 .adm-codes { background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:12px; margin:0; font-family:'Geist Mono',monospace; font-size:14px; line-height:1.7; user-select:all; }
 .adm-key { display:block; background:var(--bg); border:1px solid var(--line); border-radius:3px; padding:10px 12px; font-family:'Geist Mono',monospace; font-size:15px; letter-spacing:1px; word-break:break-all; user-select:all; }
+
+/* Phase 2: side menu and read-only screens */
+.adm-layout { display:flex; align-items:flex-start; }
+.adm-side { width:180px; flex:none; padding:18px 10px; display:flex; flex-direction:column; gap:4px; position:sticky; top:0; }
+.adm-side button { text-align:left; background:none; border:0; color:inherit; padding:9px 12px; border-radius:3px; cursor:pointer; font:inherit; opacity:.75; }
+.adm-side button.on, .adm-side button:hover { background:var(--card); opacity:1; }
+.adm-layout .adm-page { flex:1; min-width:0; }
+.adm-h1 { font-size:1.3rem; margin:0 0 12px; }
+.adm-grid-sm { grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); }
+.adm-svc.ok { border-left:3px solid #2e9e5b; }
+.adm-svc.down { border-left:3px solid #d64545; }
+.adm-pill { font-size:.7rem; padding:2px 8px; border-radius:10px; vertical-align:middle; border:1px solid var(--line); }
+.adm-pill.ok { color:#2e9e5b; } .adm-pill.down { color:#d64545; }
+.adm-table { width:100%; border-collapse:collapse; font-size:.9rem; }
+.adm-table th { text-align:left; font-weight:500; opacity:.65; padding:6px 10px; border-bottom:1px solid var(--line); }
+.adm-table td { padding:8px 10px; border-bottom:1px solid var(--line); }
+.adm-click tbody tr { cursor:pointer; } .adm-click tbody tr:hover { background:rgba(128,128,128,.08); }
+.adm-bad { color:#d64545; font-weight:600; }
+.adm-scroll { overflow-x:auto; margin-bottom:14px; }
+.adm-card + .adm-card { margin-top:14px; }
+.adm-filters { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+.adm-filters input, .adm-filters select { padding:8px 10px; background:var(--card); color:inherit; border:1px solid var(--line); border-radius:3px; font:inherit; }
+.adm-filters input { flex:1; min-width:200px; }
+.adm-tabs { display:flex; gap:6px; flex-wrap:wrap; margin:14px 0 10px; }
+.adm-tabs button { background:none; border:1px solid var(--line); color:inherit; padding:6px 12px; border-radius:3px; cursor:pointer; font:inherit; text-transform:capitalize; }
+.adm-tabs button.on { background:var(--card); font-weight:600; }
+.adm-pager { display:flex; align-items:center; gap:14px; justify-content:center; }
+@media (max-width:760px) {
+  .adm-layout { flex-direction:column; }
+  .adm-side { width:100%; flex-direction:row; overflow-x:auto; position:static; padding:8px 12px 0; }
+}
