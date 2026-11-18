@@ -2,7 +2,7 @@
 
 use axum::{
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         State,
     },
     http::{header, HeaderMap, StatusCode},
@@ -20,6 +20,7 @@ use sqlx::Row;
 use std::{collections::HashMap, env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinHandle};
 
+mod admin_sync;
 mod channels;
 
 const DEFAULT_MAX_SUBSCRIPTIONS: usize = 50;
@@ -158,6 +159,7 @@ async fn main() -> anyhow::Result<()> {
     let pool = sarvex_db::connect().await?;
     let (pg_events, _) = tokio::sync::broadcast::channel(4096);
     tokio::spawn(channels::run_pg_listener(pool.clone(), pg_events.clone()));
+    admin_sync::spawn(pool.clone());
     let state = AppState {
         nats_url: env::var("NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:4222".to_owned()),
         me_addr: env::var("ME_CORE_ADDR").unwrap_or_else(|_| "http://127.0.0.1:50054".to_owned()),
@@ -208,7 +210,8 @@ async fn ws_handler(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let user_id = authenticated_user(&headers, &state.auth, &state.pool).await;
+    // A suspended user connects as anonymous: public channels only, and `auth` is refused.
+    let user_id = authenticated_user(&headers, &state.auth, &state.pool).await.filter(|user| !admin_sync::is_blocked(user));
     upgrade
         .on_upgrade(move |socket| handle_socket(socket, state, user_id))
         .into_response()
@@ -235,6 +238,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
         return;
     }
     let limit = max_subscriptions();
+    let mut session = admin_sync::Session::new(user_id.as_deref());
+    // Suspended users are cut off within 30 seconds even on a long-lived socket.
+    let mut blocked_check = tokio::time::interval(Duration::from_secs(30));
+    blocked_check.tick().await;
     let (event_tx, mut event_rx) = mpsc::channel::<Value>(128);
     let mut subscriptions: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut cancel_on_disconnect = false;
@@ -266,7 +273,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
                             }
                             "auth" => {
                                 match authenticate_command(&command, &state.auth, &state.pool).await {
+                                    Some(ref blocked) if admin_sync::is_blocked(blocked) => {
+                                        Some(error_message("ACCOUNT_INACTIVE", "account is not active"))
+                                    }
                                     Some(authenticated) => {
+                                        session.attach(&authenticated);
                                         user_id = Some(authenticated.clone());
                                         Some(text_message(json!({"type":"authenticated","user_id":authenticated})))
                                     }
@@ -361,6 +372,12 @@ async fn handle_socket(socket: WebSocket, state: AppState, mut user_id: Option<S
             }
             Some(event) = event_rx.recv() => {
                 if sender.send(Message::Text(event.to_string().into())).await.is_err() { break; }
+            }
+            _ = blocked_check.tick() => {
+                if user_id.as_deref().is_some_and(admin_sync::is_blocked) {
+                    let _ = sender.send(Message::Close(Some(CloseFrame { code: 4003, reason: "account is not active".into() }))).await;
+                    break;
+                }
             }
             else => break,
         }
