@@ -45,9 +45,11 @@ use tonic::{
     Code,
 };
 mod account_controls;
+mod admin_sync;
 mod expansion;
 mod notifications;
 mod rate_limit;
+mod telemetry;
 mod triggers;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use uuid::Uuid;
@@ -256,6 +258,8 @@ async fn main() -> anyhow::Result<()> {
         )?,
     };
     tokio::spawn(triggers::run_trigger_engine(state.clone()));
+    admin_sync::spawn(state.pool.clone(), state.auth.clone());
+    let sync_auth = state.auth.clone();
     let port = env::var("HTTP_PORT").unwrap_or_else(|_| "18080".to_owned());
     let addr: SocketAddr = format!("0.0.0.0:{port}").parse()?;
     let app = Router::new()
@@ -265,6 +269,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/health/overview", get(health_overview))
         .route("/v1/auth/register", post(register))
         .route("/v1/auth/login", post(login))
+        .route("/v1/telemetry", post(telemetry::ingest))
         .route("/v1/account/profile", get(get_profile))
         .route(
             "/v1/market-requests",
@@ -345,6 +350,10 @@ async fn main() -> anyhow::Result<()> {
         .layer(axum::middleware::from_fn_with_state(
             rate_limit::RateLimiter::from_env(),
             rate_limit::middleware,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            sync_auth,
+            admin_sync::middleware,
         ))
         .layer(axum::extract::DefaultBodyLimit::max(
             env::var("MAX_BODY_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(256 * 1024),
@@ -478,7 +487,7 @@ async fn metrics(State(state): State<AppState>) -> Response {
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 
-async fn register(State(state): State<AppState>, Json(input): Json<RegisterRequest>) -> Response {
+async fn register(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<RegisterRequest>) -> Response {
     let user_id = input.user_id.trim().to_owned();
     let email = input.email.trim().to_owned();
     let email_normalized = email.to_ascii_lowercase();
@@ -588,6 +597,7 @@ async fn register(State(state): State<AppState>, Json(input): Json<RegisterReque
             &error.to_string(),
         );
     }
+    admin_sync::record_location(&state.pool, &user_id, admin_sync::trusted_ip(&headers), admin_sync::edge_country(&headers), true);
     let scopes = default_jwt_scopes();
     match state.auth.issue_with_scopes(&user_id, "trader", &scopes) {
         Ok(token) => {
@@ -602,7 +612,7 @@ async fn register(State(state): State<AppState>, Json(input): Json<RegisterReque
     }
 }
 
-async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -> Response {
+async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<LoginRequest>) -> Response {
     let identifier = input
         .user_id
         .as_deref()
@@ -630,7 +640,7 @@ async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -
         if input.password.is_some() {
             let normalized = identifier.to_ascii_lowercase();
             let row = match sqlx::query(
-                "SELECT u.user_id, u.display_name, u.email, u.status, c.password_hash FROM auth.users u JOIN auth.credentials c ON c.subject_id=u.subject_id WHERE u.user_id=$1 OR u.email_normalized=$2",
+                "SELECT u.subject_id, u.user_id, u.display_name, u.email, u.status, c.password_hash FROM auth.users u JOIN auth.credentials c ON c.subject_id=u.subject_id WHERE u.user_id=$1 OR u.email_normalized=$2",
             )
             .bind(identifier)
             .bind(&normalized)
@@ -663,6 +673,7 @@ async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -
             }
             let password = input.password.as_deref().unwrap_or_default();
             if verify_password(password, row.get::<String, _>("password_hash").as_str()).is_err() {
+                log_login(&state, &headers, &row, false);
                 return error_response(
                     StatusCode::UNAUTHORIZED,
                     "UNAUTHENTICATED",
@@ -670,6 +681,7 @@ async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -
                 );
             }
             let user_id: String = row.get("user_id");
+            log_login(&state, &headers, &row, true);
             return match state.auth.issue(&user_id, "trader") {
                 Ok(token) => Json(json!({
                     "token": token,
@@ -697,7 +709,7 @@ async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -
         };
     }
     let normalized = identifier.to_ascii_lowercase();
-    let row = match sqlx::query("SELECT u.user_id, u.display_name, u.email, u.status, c.password_hash FROM auth.users u JOIN auth.credentials c ON c.subject_id=u.subject_id WHERE u.user_id=$1 OR u.email_normalized=$2")
+    let row = match sqlx::query("SELECT u.subject_id, u.user_id, u.display_name, u.email, u.status, c.password_hash FROM auth.users u JOIN auth.credentials c ON c.subject_id=u.subject_id WHERE u.user_id=$1 OR u.email_normalized=$2")
         .bind(identifier).bind(&normalized).fetch_optional(&state.pool).await {
         Ok(Some(value)) => value,
         Ok(None) => return error_response(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "invalid credentials"),
@@ -713,6 +725,7 @@ async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -
     }
     let password = input.password.as_deref().unwrap_or_default();
     if verify_password(password, row.get::<String, _>("password_hash").as_str()).is_err() {
+        log_login(&state, &headers, &row, false);
         return error_response(
             StatusCode::UNAUTHORIZED,
             "UNAUTHENTICATED",
@@ -720,9 +733,32 @@ async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -
         );
     }
     let user_id: String = row.get("user_id");
+    log_login(&state, &headers, &row, true);
     match state.auth.issue_with_scopes(&user_id, "trader", &default_jwt_scopes()) {
         Ok(token) => Json(json!({"token":token,"token_type":"Bearer","user_id":user_id,"name":row.get::<String, _>("display_name"),"email":row.get::<String, _>("email")})).into_response(),
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "AUTH_ERROR", &error.to_string()),
+    }
+}
+
+/// Records a sign-in (or a wrong password for an existing account) and where it came from, off the
+/// request path so login latency does not change. Unknown emails write nothing: there is no user to attach to.
+fn log_login(state: &AppState, headers: &HeaderMap, row: &sqlx::postgres::PgRow, ok: bool) {
+    let user_id: String = row.get("user_id");
+    let ip = admin_sync::trusted_ip(headers);
+    admin_sync::audit(
+        &state.pool,
+        admin_sync::AuditEvent {
+            subject_id: row.try_get::<Uuid, _>("subject_id").ok(),
+            user_id: user_id.clone(),
+            event_type: if ok { "USER_LOGIN" } else { "LOGIN_FAILED" },
+            key_id: None,
+            ip: ip.clone(),
+            user_agent: admin_sync::user_agent(headers),
+            metadata: json!({}),
+        },
+    );
+    if ok {
+        admin_sync::record_location(&state.pool, &user_id, ip, admin_sync::edge_country(headers), false);
     }
 }
 
@@ -1050,6 +1086,18 @@ async fn create_api_key(
                 Some(row.get::<Uuid, _>("key_id").to_string()),
                 limits_json.clone().unwrap_or_default(),
             );
+            admin_sync::audit(
+                &state.pool,
+                admin_sync::AuditEvent {
+                    subject_id: Some(subject_id),
+                    user_id: user_id.clone(),
+                    event_type: "API_KEY_CREATED",
+                    key_id: Some(row.get::<Uuid, _>("key_id")),
+                    ip: admin_sync::trusted_ip(&headers),
+                    user_agent: admin_sync::user_agent(&headers),
+                    metadata: json!({"name": name, "key_prefix": prefix}),
+                },
+            );
             notifications::notify(
                 &state.pool,
                 &user_id,
@@ -1090,6 +1138,18 @@ async fn revoke_api_key(
         Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &error.to_string()),
     };
     state.auth.revoke_api_key(&row.get::<String, _>("key_hash"));
+    admin_sync::audit(
+        &state.pool,
+        admin_sync::AuditEvent {
+            subject_id: None,
+            user_id: user_id.clone(),
+            event_type: "API_KEY_REVOKED",
+            key_id: Some(key_id),
+            ip: admin_sync::trusted_ip(&headers),
+            user_agent: admin_sync::user_agent(&headers),
+            metadata: json!({}),
+        },
+    );
     notifications::notify(
         &state.pool,
         &user_id,
@@ -2715,6 +2775,10 @@ fn authenticated_principal(
                 "invalid or missing credentials",
             )
         })?;
+    // Suspended or closed accounts are refused here, on every route, within seconds of the change.
+    if admin_sync::is_blocked(&principal.user_id) {
+        return Err(error_response(StatusCode::FORBIDDEN, "ACCOUNT_INACTIVE", "account is not active"));
+    }
     // IP allow-list of the key, when it has one. The client address is taken from the proxy
     // headers the edge sets; a key with an allow-list is refused when no address is known.
     if !principal.limits_json.is_empty() {
@@ -2724,6 +2788,7 @@ fn authenticated_principal(
             }
         }
     }
+    admin_sync::record_request(&principal);
     Ok(principal)
 }
 
@@ -3391,11 +3456,14 @@ fn me_core_error(error: MeCoreError) -> Response {
     }
 }
 fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
-    (
+    let mut response = (
         status,
         Json(json!({"error":{"code":code,"message":message}})),
     )
-        .into_response()
+        .into_response();
+    // Lets the admin error counters read the code without parsing the body.
+    response.extensions_mut().insert(admin_sync::ErrorCode(code.to_owned()));
+    response
 }
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;

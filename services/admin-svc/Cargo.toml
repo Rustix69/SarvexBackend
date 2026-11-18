@@ -30,6 +30,7 @@ tracing.workspace = true
 uuid.workspace = true
 sarvex-auth = { path = "../crates/sarvex-auth" }
 sarvex-db = { path = "../crates/sarvex-db" }
+sarvex-me-client = { path = "../crates/sarvex-me-client" }
 sarvex-runtime = { path = "../crates/sarvex-runtime" }
 
 [dev-dependencies]

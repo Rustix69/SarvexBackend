@@ -16,6 +16,7 @@ dependencies = [
  "rand 0.8.8",
  "sarvex-auth",
  "sarvex-db",
+ "sarvex-me-client",
  "sarvex-runtime",
  "serde",
  "serde_json",

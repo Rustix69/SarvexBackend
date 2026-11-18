@@ -232,6 +232,8 @@ services:
       ADMIN_TOTP_KEY: ${ADMIN_TOTP_KEY:-}
       # Optional comma-separated addresses/CIDRs allowed to reach the admin API (empty = anyone).
       ADMIN_IP_ALLOWLIST: ${ADMIN_IP_ALLOWLIST:-}
+      # Book snapshots every minute (ADMIN_BOOK_SNAPSHOT_SECS, 0 = off) read from the matching engine.
+      ME_CORE_ADDR: http://me-core:50054
       HTTP_PORT: 8090
       RUST_LOG: info
     depends_on:
