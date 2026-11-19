@@ -935,7 +935,154 @@ function Ledger({ token, onSignOut }) {
   )
 }
 
-const PAGES = [['overview', 'Overview'], ['contracts', 'Contracts'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['health', 'System health']]
+function downloadCsv(name, rows) {
+  if (!rows?.length) return
+  const cols = Object.keys(rows[0])
+  const body = [cols.join(','), ...rows.map((r) => cols.map((c) => JSON.stringify(r[c] ?? '')).join(','))].join('\n')
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([body], { type: 'text/csv' }))
+  a.download = `${name}.csv`
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
+
+// Plain SVG bar chart: one bar per row, labelled with the first and last day.
+function BarChart({ rows, field, label, format = num }) {
+  const max = Math.max(1, ...rows.map((r) => r[field]))
+  const w = 600
+  const h = 140
+  const step = w / Math.max(1, rows.length)
+  return (
+    <figure className="adm-chart">
+      <figcaption className="adm-muted adm-small">{label}</figcaption>
+      <svg viewBox={`0 0 ${w} ${h + 18}`} role="img" aria-label={label}>
+        {rows.map((r, i) => {
+          const bh = (r[field] / max) * h
+          return <rect key={r.day} x={i * step + 1} y={h - bh} width={Math.max(1, step - 2)} height={bh} className="adm-bar-fill"><title>{`${r.day}: ${format(r[field])}`}</title></rect>
+        })}
+        <text x="0" y={h + 14} className="adm-axis">{rows[0]?.day}</text>
+        <text x={w} y={h + 14} textAnchor="end" className="adm-axis">{rows[rows.length - 1]?.day}</text>
+      </svg>
+      <div className="adm-muted adm-small">peak {format(max)}</div>
+    </figure>
+  )
+}
+
+function Analytics({ token, onSignOut }) {
+  const [days, setDays] = useState(30)
+  const [bots, setBots] = useState(false)
+  const [dim, setDim] = useState('kind')
+  const base = { days, include_bots: bots }
+  const daily = useList(token, '/admin/v1/analytics/daily', base, onSignOut).data?.days
+  const markets = useList(token, '/admin/v1/analytics/top-markets', { ...base, limit: 10 }, onSignOut).data?.items
+  const users = useList(token, '/admin/v1/analytics/top-users', { ...base, limit: 10 }, onSignOut).data?.items
+  const split = useList(token, '/admin/v1/analytics/breakdown', { ...base, dim }, onSignOut).data?.items
+  const heat = useList(token, '/admin/v1/analytics/heatmap', base, onSignOut).data?.grid
+  const share = useList(token, '/admin/v1/analytics/bot-share', { days }, onSignOut).data?.days
+  const ostats = useList(token, '/admin/v1/analytics/orders', base, onSignOut).data
+  const hmax = Math.max(1, ...(heat || []).flat())
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  const sum = (f) => (daily || []).reduce((a, r) => a + r[f], 0)
+  return (
+    <>
+      <h1 className="adm-h1">Analytics</h1>
+      <div className="adm-filters">
+        <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
+          {[7, 14, 30, 60, 90].map((d) => <option key={d} value={d}>Last {d} days</option>)}
+        </select>
+        <label className="adm-check"><input type="checkbox" checked={bots} onChange={(e) => setBots(e.target.checked)} /> Include bots and test accounts</label>
+        <button className="adm-ghost" onClick={() => downloadCsv('daily', daily)}>Download daily CSV</button>
+      </div>
+      {daily && (
+        <>
+          <section className="adm-grid adm-grid-sm">
+            <Tile label={`Volume (${days}d)`} value={usdc(sum('volume_micro_usdc'))} sub={`${num(sum('fills'))} fills`} />
+            <Tile label="Fees" value={usdc(sum('fees_micro_usdc'))} />
+            <Tile label="Signups" value={num(sum('signups'))} sub={`${num(sum('logins'))} logins`} />
+            <Tile label="Orders" value={num(sum('orders'))} />
+          </section>
+          <section className="adm-charts">
+            <BarChart rows={daily} field="volume_micro_usdc" label="Volume per day" format={usdc} />
+            <BarChart rows={daily} field="fees_micro_usdc" label="Fees per day" format={usdc} />
+            <BarChart rows={daily} field="active_traders" label="Active traders per day" />
+            <BarChart rows={daily} field="signups" label="Signups per day" />
+            <BarChart rows={daily} field="orders" label="Orders per day" />
+            <BarChart rows={daily} field="active_visitors" label="Active API users per day" />
+          </section>
+        </>
+      )}
+      <section className="adm-card">
+        <div className="adm-row"><h2>Volume by</h2>
+          <select value={dim} onChange={(e) => setDim(e.target.value)}><option value="kind">contract kind</option><option value="series">series</option><option value="category">category</option></select>
+          <button className="adm-ghost" onClick={() => downloadCsv(`breakdown-${dim}`, split)}>CSV</button></div>
+        <table className="adm-table"><tbody>
+          {(split || []).map((b) => <tr key={b.bucket}><td>{b.bucket}</td><td>{usdc(b.volume_micro_usdc)}</td><td className="adm-muted">{num(b.fills)} fills</td></tr>)}
+          {split && split.length === 0 && <tr><td className="adm-muted">No trades in this period.</td></tr>}
+        </tbody></table>
+      </section>
+      <section className="adm-card">
+        <div className="adm-row"><h2>Busiest times (fills by weekday and hour, UTC)</h2></div>
+        {heat && (
+          <div className="adm-heat">
+            {heat.map((row, d) => (
+              <div key={d} className="adm-heat-row"><span className="adm-small adm-muted">{DAYS[d]}</span>
+                {row.map((n, h) => <i key={h} title={`${DAYS[d]} ${h}:00 UTC: ${num(n)} fills`} style={{ opacity: n ? 0.15 + 0.85 * (n / hmax) : 0.05 }} />)}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+      <section className="adm-card adm-scroll">
+        <div className="adm-row"><h2>Top contracts</h2><button className="adm-ghost" onClick={() => downloadCsv('top-markets', markets)}>CSV</button></div>
+        <table className="adm-table"><thead><tr><th>Contract</th><th>Volume</th><th>Fills</th><th>Traders</th></tr></thead><tbody>
+          {(markets || []).map((m) => <tr key={m.ticker}><td>{m.ticker}</td><td>{usdc(m.volume_micro_usdc)}</td><td>{num(m.fills)}</td><td>{num(m.traders)}</td></tr>)}
+        </tbody></table>
+      </section>
+      <section className="adm-card adm-scroll">
+        <div className="adm-row"><h2>Top users</h2><button className="adm-ghost" onClick={() => downloadCsv('top-users', users)}>CSV</button></div>
+        <table className="adm-table"><thead><tr><th>User</th><th>Volume</th><th>Fills</th><th>Fees paid</th></tr></thead><tbody>
+          {(users || []).map((u) => <tr key={u.user_id}><td>{u.user_id}</td><td>{usdc(u.volume_micro_usdc)}</td><td>{num(u.fills)}</td><td>{usdc(u.fees_micro_usdc)}</td></tr>)}
+        </tbody></table>
+      </section>
+      <section className="adm-card adm-scroll">
+        <div className="adm-row"><h2>People versus bots (daily volume)</h2><button className="adm-ghost" onClick={() => downloadCsv('bot-share', share)}>CSV</button></div>
+        {share && <BarChart rows={share.map((d) => ({ ...d, day: d.day, human: d.human_volume_micro_usdc }))} field="human" label="Volume where a person traded" format={usdc} />}
+        <p className="adm-muted adm-small">Bot-only volume over the period: {usdc((share || []).reduce((a, d) => a + d.bot_volume_micro_usdc, 0))}; people: {usdc((share || []).reduce((a, d) => a + d.human_volume_micro_usdc, 0))}.</p>
+      </section>
+      {ostats && (
+        <section className="adm-card adm-scroll">
+          <h2>Order outcomes</h2>
+          <table className="adm-table"><thead><tr><th>Status</th><th>Orders</th><th>Average size</th></tr></thead><tbody>
+            {ostats.by_status.map((o) => <tr key={o.status}><td>{o.status}</td><td>{num(o.orders)}</td><td>{o.avg_size.toFixed(1)}</td></tr>)}
+          </tbody></table>
+          {ostats.rejects.length > 0 && <p className="adm-muted adm-small">Reject reasons: {ostats.rejects.map((r) => `${r.code} ×${num(r.orders)}`).join(', ')}</p>}
+        </section>
+      )}
+    </>
+  )
+}
+
+const PAGES = [['overview', 'Overview'], ['analytics', 'Analytics'], ['contracts', 'Contracts'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['health', 'System health']]
+
+
+function Feed({ token, onSignOut }) {
+  const [items, setItems] = useState(null)
+  useEffect(() => {
+    let live = true
+    const load = () => api('/admin/v1/activity?limit=40', { token }).then((r) => live && setItems(r.items)).catch((err) => { if (err.status === 401) onSignOut() })
+    load()
+    const t = setInterval(load, REFRESH_MS)
+    return () => { live = false; clearInterval(t) }
+  }, [token, onSignOut])
+  return (
+    <section className="adm-card adm-scroll">
+      <h2>Latest activity</h2>
+      <table className="adm-table"><tbody>
+        {(items || []).map((i, k) => <tr key={k}><td className="adm-small adm-muted">{ago(i.at)}</td><td><span className="adm-pill">{i.kind}</span></td><td className="adm-small">{i.text}</td></tr>)}
+      </tbody></table>
+    </section>
+  )
+}
 
 function Dashboard({ token, operator, onSignOut }) {
   const [data, setData] = useState(null)
@@ -986,6 +1133,7 @@ function Dashboard({ token, operator, onSignOut }) {
         {PAGES.map(([k, label]) => <button key={k} className={k === page ? 'on' : ''} onClick={() => go(k)}>{label}</button>)}
       </nav>
       <main className="adm-page">
+      {page === 'analytics' && <Analytics token={token} onSignOut={onSignOut} />}
       {page === 'orders' && <Orders token={token} onSignOut={onSignOut} />}
       {page === 'ledger' && <Ledger token={token} onSignOut={onSignOut} />}
       {page === 'settlements' && <Settlements token={token} onSignOut={onSignOut} />}
@@ -999,7 +1147,8 @@ function Dashboard({ token, operator, onSignOut }) {
         <>
           <section className="adm-grid">
             <Tile label="Exchange" value={ex ? ex.mode : '—'} sub={ex?.in_maintenance ? 'In maintenance window' : ex?.message || undefined} />
-            <Tile label="Users" value={num(data.users.total)} sub={`+${num(data.users.new_24h)} today, +${num(data.users.new_7d)} this week`} />
+            <Tile label="Users" value={num(data.users.total)} sub={`+${num(data.users.new_24h)} today, +${num(data.users.new_7d)} this week${data.users.suspended ? `, ${data.users.suspended} suspended` : ''}`} />
+            <Tile label="API users (48h)" value={num(data.users.active_visitors_48h)} />
             <Tile label="Volume (24h)" value={usdc(data.activity_24h.volume_micro_usdc)} sub={`${num(data.activity_24h.fills)} fills, ${num(data.activity_24h.active_traders)} traders`} />
             <Tile label="Volume (7d)" value={usdc(data.activity_7d.volume_micro_usdc)} sub={`${num(data.activity_7d.fills)} fills, ${num(data.activity_7d.active_traders)} traders`} />
             <Tile label="Fees (24h)" value={usdc(data.activity_24h.fees_micro_usdc)} sub={`7d: ${usdc(data.activity_7d.fees_micro_usdc)}`} />
@@ -1016,12 +1165,14 @@ function Dashboard({ token, operator, onSignOut }) {
               <ul className="adm-attn">
                 {data.attention.map((a) => (
                   <li key={a.code} className={`adm-sev-${a.severity}`}>
-                    <strong>{a.count}</strong> {a.message}
+                    <strong>{a.count}</strong> {a.message}{' '}
+                    {a.link && a.link !== 'overview' && <button className="adm-link" onClick={() => go(a.link)}>View</button>}
                   </li>
                 ))}
               </ul>
             )}
           </section>
+          <Feed token={token} onSignOut={onSignOut} />
           <p className="adm-muted adm-small adm-updated">Updated {new Date(data.generated_at).toLocaleTimeString()}; refreshes every {REFRESH_MS / 1000}s.</p>
         </>
       )}

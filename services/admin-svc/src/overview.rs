@@ -141,7 +141,7 @@ pub async fn overview(
     let mut flag = |code: &str, severity: &str, count: i64, text: &str| {
         if count > 0 {
             attention
-                .push(json!({"code": code, "severity": severity, "count": count, "message": text}));
+                .push(json!({"code": code, "severity": severity, "count": count, "message": text, "link": link_for(code)}));
         }
     };
     let count =
@@ -151,6 +151,20 @@ pub async fn overview(
         "warning",
         count("SELECT count(*) FROM refdata.contracts WHERE state = 'OPEN' AND close_at IS NOT NULL AND close_at < now() - interval '5 minutes'").await?,
         "Contracts still open after their close time",
+    );
+    flag(
+        "SETTLEMENT_FAILED_OR_STUCK",
+        "critical",
+        count("SELECT (SELECT count(*) FROM settlement.settlements WHERE status = 'FAILED' OR (status = 'POSTING' AND started_at < now() - interval '15 minutes')) \
+                    + (SELECT count(*) FROM settlement.event_settlements WHERE status = 'FAILED' OR (status = 'POSTING' AND started_at < now() - interval '15 minutes'))").await?,
+        "Settlements that failed or have been posting for over 15 minutes",
+    );
+    flag(
+        "AWAITING_RESOLUTION",
+        "warning",
+        count("SELECT count(*) FROM refdata.contracts c WHERE c.state IN ('CLOSED', 'RESOLVING') \
+                 AND NOT EXISTS (SELECT 1 FROM oracle.resolutions r WHERE r.event_ticker = c.event_ticker AND r.status::text = 'FINALIZED')").await?,
+        "Closed contracts whose event has no finalised result",
     );
     flag(
         "CLOSED_NOT_SETTLED",
@@ -190,6 +204,18 @@ pub async fn overview(
         "Cancel-after timers that should have fired",
     );
 
+    let suspended: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth.users WHERE status <> 'ACTIVE'")
+            .fetch_one(pool)
+            .await?;
+    let visitors: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT user_id) FROM admin.user_usage_daily WHERE usage_date >= current_date - 1 \
+           AND ($1 OR (user_id NOT LIKE 'u\\_bot\\_%' AND user_id NOT LIKE 'u\\_apitest\\_%'))",
+    )
+    .bind(internal)
+    .fetch_one(pool)
+    .await?;
+
     Ok(Json(json!({
         "generated_at": chrono::Utc::now().to_rfc3339(),
         "include_internal": internal,
@@ -198,6 +224,8 @@ pub async fn overview(
             "total": u.get::<i64, _>("total"),
             "new_24h": u.get::<i64, _>("new_24h"),
             "new_7d": u.get::<i64, _>("new_7d"),
+            "suspended": suspended,
+            "active_visitors_48h": visitors,
         },
         "activity_24h": activity(&day),
         "activity_7d": activity(&week),
@@ -210,4 +238,17 @@ pub async fn overview(
         },
         "attention": attention,
     })))
+}
+
+/// Which admin screen explains each attention item.
+fn link_for(code: &str) -> &'static str {
+    match code {
+        "OPEN_PAST_CLOSE" | "CLOSED_NOT_SETTLED" | "MISSING_CLOSE_SEQ" | "AWAITING_RESOLUTION" => {
+            "contracts"
+        }
+        "SETTLEMENT_FAILED_OR_STUCK" => "settlements",
+        "POSTING_BACKLOG" | "OVERDUE_CANCEL_AFTER" => "health",
+        "STUCK_TRIGGERS" => "orders",
+        _ => "overview",
+    }
 }
