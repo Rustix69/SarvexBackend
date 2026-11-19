@@ -1,0 +1,180 @@
+//! Users and system-health endpoints, against a real Postgres (same setup as tests/api.rs).
+
+use admin_svc::{auth, config::Config, router, AppState};
+use axum::{
+    body::Body,
+    extract::ConnectInfo,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use std::net::SocketAddr;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "Correct-Horse-Battery-9";
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(t) = token {
+        builder = builder.header("authorization", format!("Bearer {t}"));
+    }
+    let mut req = builder
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo("127.0.0.1:4000".parse::<SocketAddr>().unwrap()));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn users_and_health() {
+    let Ok(url) = std::env::var("ADMIN_TEST_DATABASE_URL") else {
+        eprintln!("skipped: ADMIN_TEST_DATABASE_URL not set");
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM admin.operators")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut cfg = Config::for_tests();
+    cfg.bootstrap_username = Some("admin".into());
+    cfg.bootstrap_password = Some(PASSWORD.into());
+    auth::bootstrap(&pool, &cfg).await.unwrap();
+    let app = router(AppState::new(pool.clone(), cfg).unwrap());
+
+    // No token: refused.
+    assert_eq!(
+        call(&app, "GET", "/admin/v1/users", None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(&app, "GET", "/admin/v1/system/health", None, None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let (_, login) = call(
+        &app,
+        "POST",
+        "/admin/v1/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": PASSWORD})),
+    )
+    .await;
+    let token = login["token"].as_str().unwrap().to_owned();
+
+    // A registered user and a ledger-only bot.
+    sqlx::query("DELETE FROM auth.users WHERE user_id = 'u_p2_alice'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO auth.users (user_id, email, email_normalized) VALUES ('u_p2_alice', 'alice@p2.test', 'alice@p2.test')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, list) = call(
+        &app,
+        "GET",
+        "/admin/v1/users?q=p2_alice&type=registered&sort=cash&dir=asc",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["user_id"], "u_p2_alice");
+    assert_eq!(list["items"][0]["status"], "ACTIVE");
+    assert_eq!(list["items"][0]["cash_micro_usdc"], 0);
+
+    // The search text is data: a quote and wildcard characters match nothing and break nothing.
+    let (status, none) = call(
+        &app,
+        "GET",
+        "/admin/v1/users?q=%27%25_%5C&type=all",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(none["total"], 0);
+
+    for bad in [
+        "/admin/v1/users?sort=password_hash",
+        "/admin/v1/users?type=nope",
+        "/admin/v1/users?status=x",
+    ] {
+        assert_eq!(
+            call(&app, "GET", bad, Some(&token), None).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+
+    let (status, profile) = call(
+        &app,
+        "GET",
+        "/admin/v1/users/u_p2_alice",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{profile}");
+    assert_eq!(profile["account"]["email"], "alice@p2.test");
+    assert!(profile["positions"].as_array().unwrap().is_empty());
+    assert_eq!(profile["totals"]["fills"], 0);
+    // No secrets in the profile.
+    assert!(!profile.to_string().contains("hash"));
+
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/admin/v1/users/u_nobody_here",
+            Some(&token),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Health: every service is unreachable in a test run, and the database parts still answer.
+    let (status, health) = call(&app, "GET", "/admin/v1/system/health", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{health}");
+    assert_eq!(health["all_services_ok"], false);
+    assert_eq!(health["services"].as_array().unwrap().len(), 12);
+    let backlogs = health["backlogs"].as_array().unwrap();
+    assert_eq!(backlogs.len(), 4);
+    for b in backlogs {
+        assert!(b.get("error").is_none(), "backlog query failed: {b}");
+    }
+    assert!(health["position_lag"].is_array());
+
+    sqlx::query("DELETE FROM auth.users WHERE user_id = 'u_p2_alice'")
+        .execute(&pool)
+        .await
+        .unwrap();
+}
