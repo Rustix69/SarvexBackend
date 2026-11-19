@@ -104,3 +104,13 @@ html, body { background: #111113; margin: 0; }
 .adm-row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .adm-ok { color:#2e9e5b; font-weight:600; }
 .adm-dialog h3 { margin:14px 0 6px; font-size:1rem; }
+
+.adm-charts { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; margin-bottom:14px; }
+.adm-chart { margin:0; background:var(--card); border:1px solid var(--line); border-radius:3px; padding:12px; }
+.adm-chart svg { width:100%; height:auto; display:block; }
+.adm-bar-fill { fill:#4c8bf5; }
+.adm-axis { font-size:10px; fill:currentColor; opacity:.6; }
+.adm-heat-row { display:flex; align-items:center; gap:2px; margin-bottom:2px; }
+.adm-heat-row span { width:34px; flex:none; }
+.adm-heat-row i { flex:1; height:16px; background:#4c8bf5; border-radius:1px; }
+.adm-link { background:none; border:0; color:#4c8bf5; cursor:pointer; padding:0; font:inherit; text-decoration:underline; }

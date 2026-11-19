@@ -1,5 +1,6 @@
 //! Admin API for exchange operators (sign-in, dashboard, audit log). Separate from the trader API.
 
+pub mod analytics;
 pub mod audit;
 pub mod auth;
 pub mod config;
@@ -71,6 +72,17 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/v1/auth/password", post(auth::change_password))
         .route("/admin/v1/overview", get(overview::overview))
         .route("/admin/v1/audit", get(audit::list))
+        .route("/admin/v1/activity", get(analytics::activity))
+        .route("/admin/v1/analytics/daily", get(analytics::daily))
+        .route(
+            "/admin/v1/analytics/top-markets",
+            get(analytics::top_markets),
+        )
+        .route("/admin/v1/analytics/top-users", get(analytics::top_users))
+        .route("/admin/v1/analytics/breakdown", get(analytics::breakdown))
+        .route("/admin/v1/analytics/heatmap", get(analytics::heatmap))
+        .route("/admin/v1/analytics/bot-share", get(analytics::bot_share))
+        .route("/admin/v1/analytics/orders", get(analytics::order_stats))
         .route("/admin/v1/orders", get(orders::orders))
         .route("/admin/v1/orders/{order_id}", get(orders::order_detail))
         .route("/admin/v1/fills", get(orders::fills))

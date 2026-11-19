@@ -305,6 +305,53 @@ async fn users_and_health() {
         assert_eq!(status, StatusCode::OK, "{d}");
     }
 
+    // Analytics and the activity feed.
+    for path in [
+        "/admin/v1/activity",
+        "/admin/v1/analytics/daily?days=7",
+        "/admin/v1/analytics/daily?days=30&include_bots=true",
+        "/admin/v1/analytics/top-markets?by=fills&days=7",
+        "/admin/v1/analytics/top-users?by=fees&include_bots=true",
+        "/admin/v1/analytics/breakdown?dim=category",
+        "/admin/v1/analytics/breakdown?dim=series",
+        "/admin/v1/analytics/heatmap",
+        "/admin/v1/analytics/bot-share?days=7",
+        "/admin/v1/analytics/orders",
+        "/admin/v1/overview",
+    ] {
+        let (status, body) = call(&app, "GET", path, Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    }
+    let (_, daily) = call(
+        &app,
+        "GET",
+        "/admin/v1/analytics/daily?days=7",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(daily["days"].as_array().unwrap().len(), 7);
+    let (_, heat) = call(
+        &app,
+        "GET",
+        "/admin/v1/analytics/heatmap",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(heat["grid"].as_array().unwrap().len(), 7);
+    for bad in [
+        "/admin/v1/analytics/top-markets?by=x",
+        "/admin/v1/analytics/top-users?by=x",
+        "/admin/v1/analytics/breakdown?dim=x",
+    ] {
+        assert_eq!(
+            call(&app, "GET", bad, Some(&token), None).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+
     sqlx::query("DELETE FROM auth.users WHERE user_id = 'u_p2_alice'")
         .execute(&pool)
         .await
