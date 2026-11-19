@@ -333,7 +333,7 @@ function Health({ token, onSignOut }) {
                     <td>{b.name}</td>
                     {b.error ? <td colSpan="3" className="adm-muted">unavailable</td> : (
                       <>
-                        <td>{num(b.pending)}</td>
+                        <td>{b.estimated ? '~' : ''}{num(b.pending)}{b.size_bytes ? ` (${(b.size_bytes / 1e9).toFixed(1)} GB)` : ''}</td>
                         <td className={b.failed > 0 ? 'adm-bad' : ''}>{num(b.failed)}</td>
                         <td>{b.oldest_pending_age_s == null ? '—' : `${Math.round(b.oldest_pending_age_s)}s`}</td>
                       </>
