@@ -663,7 +663,279 @@ function Contracts({ token, onSignOut }) {
   )
 }
 
-const PAGES = [['overview', 'Overview'], ['contracts', 'Contracts'], ['users', 'Users'], ['health', 'System health']]
+const dt = (iso) => (iso ? new Date(iso).toLocaleString() : '—')
+const qstr = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null)).toString()
+
+// Loads a list endpoint whenever its parameters change (with a short delay while typing).
+function useList(token, path, params, onSignOut) {
+  const [state, setState] = useState({ data: null, error: '' })
+  const key = params ? qstr(params) : null
+  useEffect(() => {
+    if (key === null) return undefined
+    let live = true
+    const t = setTimeout(() => {
+      api(`${path}?${key}`, { token })
+        .then((data) => live && setState({ data, error: '' }))
+        .catch((err) => { if (err.status === 401) onSignOut(); else if (live) setState((s) => ({ ...s, error: err.message })) })
+    }, 250)
+    return () => { live = false; clearTimeout(t) }
+  }, [token, path, key, onSignOut])
+  return state
+}
+
+function Detail({ title, onClose, children }) {
+  return (
+    <div className="adm-overlay" onClick={onClose}>
+      <div className="adm-card adm-dialog adm-wide" onClick={(e) => e.stopPropagation()}>
+        <div className="adm-row"><h2>{title}</h2><button className="adm-ghost" onClick={onClose}>Close</button></div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function OrderDetail({ token, orderId, onClose }) {
+  const [d, setD] = useState(null)
+  const [err, setErr] = useState('')
+  useEffect(() => { api(`/admin/v1/orders/${encodeURIComponent(orderId)}`, { token }).then(setD).catch((e) => setErr(e.message)) }, [token, orderId])
+  return (
+    <Detail title={`Order ${orderId}`} onClose={onClose}>
+      {err && <p className="adm-error">{err}</p>}
+      {d && (
+        <>
+          <pre className="adm-json">{JSON.stringify(d.order, null, 2)}</pre>
+          <h3>Fills ({d.fills.length})</h3>
+          <table className="adm-table"><thead><tr><th>When</th><th>Price</th><th>Qty</th><th>Role</th><th>Fee</th><th>Posted</th></tr></thead><tbody>
+            {d.fills.map((f) => <tr key={f.fill_id}><td>{dt(f.created_at)}</td><td>{f.price_ticks}</td><td>{num(f.count)}</td><td>{f.was_maker ? 'maker' : 'taker'}</td><td>{usdc(f.was_maker ? f.maker_fee_micro_usdc : f.taker_fee_micro_usdc)}</td><td>{f.posted ? 'yes' : 'no'}</td></tr>)}
+            {d.fills.length === 0 && <tr><td colSpan="6" className="adm-muted">No fills.</td></tr>}
+          </tbody></table>
+          {d.hold && <><h3>Hold</h3><pre className="adm-json">{JSON.stringify(d.hold, null, 2)}</pre></>}
+        </>
+      )}
+    </Detail>
+  )
+}
+
+function Orders({ token, onSignOut }) {
+  const [tab, setTab] = useState('orders')
+  const [f, setF] = useState({ user_id: '', ticker: '', status: '', reject_code: '' })
+  const [cursor, setCursor] = useState({})
+  const [history, setHistory] = useState([])
+  const [open, setOpen] = useState(null)
+  const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setCursor({}); setHistory([]) }
+  const path = tab === 'orders' ? '/admin/v1/orders' : tab === 'fills' ? '/admin/v1/fills' : '/admin/v1/trigger-orders'
+  const params = tab === 'orders' ? { ...f, ...cursor } : tab === 'fills' ? { user_id: f.user_id, ticker: f.ticker, ...cursor } : { user_id: f.user_id, status: f.status }
+  const { data, error } = useList(token, path, params, onSignOut)
+  const nextCursor = tab === 'orders' ? data?.next : tab === 'fills' && data?.next_before_seq ? { before_seq: data.next_before_seq } : null
+  const items = data?.items
+  const switchTab = (t) => { setTab(t); setCursor({}); setHistory([]) }
+  return (
+    <>
+      <h1 className="adm-h1">Orders and trades</h1>
+      <div className="adm-tabs">
+        {['orders', 'fills', 'trigger orders'].map((t) => <button key={t} className={t === tab ? 'on' : ''} onClick={() => switchTab(t)}>{t}</button>)}
+      </div>
+      <div className="adm-filters">
+        <input placeholder="User id" value={f.user_id} onChange={set('user_id')} />
+        {tab !== 'trigger orders' && <input placeholder="Contract ticker" value={f.ticker} onChange={set('ticker')} />}
+        {tab !== 'fills' && (
+          <select value={f.status} onChange={set('status')}>
+            <option value="">Any status</option>
+            {(tab === 'orders' ? ['PENDING', 'OPEN', 'PARTIAL', 'FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED'] : ['PENDING', 'FIRING', 'FIRED', 'CANCELLED', 'REJECTED', 'EXPIRED']).map((x) => <option key={x}>{x}</option>)}
+          </select>
+        )}
+        {tab === 'orders' && <input placeholder="Reject code" value={f.reject_code} onChange={set('reject_code')} />}
+      </div>
+      {error && <p className="adm-error" role="alert">{error}</p>}
+      <section className="adm-card adm-scroll">
+        {tab === 'orders' && (
+          <table className="adm-table adm-click"><thead><tr><th>When</th><th>User</th><th>Contract</th><th>Side</th><th>Price</th><th>Filled</th><th>Status</th></tr></thead><tbody>
+            {(items || []).map((o) => <tr key={o.order_id} onClick={() => setOpen(o.order_id)}><td>{dt(o.created_at)}</td><td>{o.user_id}</td><td>{o.ticker}</td><td>{ORDER_SIDE[o.side] || o.side}</td><td>{o.price_ticks}</td><td>{num(o.filled_count)}/{num(o.count)}</td><td>{o.status}{o.reject_code ? ` (${o.reject_code})` : ''}</td></tr>)}
+            {items && items.length === 0 && <tr><td colSpan="7" className="adm-muted">No orders match.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'fills' && (
+          <table className="adm-table"><thead><tr><th>When</th><th>Contract</th><th>Price</th><th>Qty</th><th>Maker</th><th>Taker</th><th>Fees</th></tr></thead><tbody>
+            {(items || []).map((x) => <tr key={x.seq}><td>{dt(x.created_at)}</td><td>{x.ticker}</td><td>{x.price_ticks}</td><td>{num(x.count)}</td><td>{x.maker_user_id}</td><td>{x.taker_user_id}</td><td>{usdc(x.fees_micro_usdc)}</td></tr>)}
+            {items && items.length === 0 && <tr><td colSpan="7" className="adm-muted">No fills match.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'trigger orders' && (
+          <table className="adm-table"><thead><tr><th>Created</th><th>User</th><th>Contract</th><th>Type</th><th>Trigger</th><th>Qty</th><th>Status</th></tr></thead><tbody>
+            {(items || []).map((t) => <tr key={t.trigger_id}><td>{dt(t.created_at)}</td><td>{t.user_id}</td><td>{t.ticker}</td><td>{t.order_type}</td><td>{t.trigger_price_ticks}</td><td>{num(t.count)}</td><td>{t.status}</td></tr>)}
+            {items && items.length === 0 && <tr><td colSpan="7" className="adm-muted">No trigger orders.</td></tr>}
+          </tbody></table>
+        )}
+      </section>
+      {tab !== 'trigger orders' && (
+        <div className="adm-pager">
+          <button className="adm-ghost" disabled={history.length === 0} onClick={() => { setCursor(history[history.length - 1]); setHistory(history.slice(0, -1)) }}>Newer</button>
+          <button className="adm-ghost" disabled={!nextCursor} onClick={() => { setHistory([...history, cursor]); setCursor(nextCursor) }}>Older</button>
+        </div>
+      )}
+      {open && <OrderDetail token={token} orderId={open} onClose={() => setOpen(null)} />}
+    </>
+  )
+}
+
+function Settlements({ token, onSignOut }) {
+  const [tab, setTab] = useState('contracts')
+  const [q, setQ] = useState('')
+  const [status, setStatus] = useState('')
+  const [open, setOpen] = useState(null)
+  const path = tab === 'contracts' ? '/admin/v1/settlements' : tab === 'events' ? '/admin/v1/event-settlements' : '/admin/v1/resolutions'
+  const { data, error } = useList(token, path, tab === 'resolutions' ? { q } : { q, status }, onSignOut)
+  const items = data?.items
+  const [detail, setDetail] = useState(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const url = tab === 'contracts' ? `/admin/v1/settlements/${encodeURIComponent(open)}` : `/admin/v1/event-settlements/${encodeURIComponent(open)}`
+    let live = true
+    api(url, { token }).then((d) => live && setDetail(d)).catch(() => live && setDetail({ error: true }))
+    return () => { live = false }
+  }, [open, tab, token])
+  const close = () => { setOpen(null); setDetail(null) }
+  return (
+    <>
+      <h1 className="adm-h1">Settlements</h1>
+      <div className="adm-tabs">
+        {['contracts', 'events', 'resolutions'].map((t) => <button key={t} className={t === tab ? 'on' : ''} onClick={() => { setTab(t); setStatus('') }}>{t}</button>)}
+      </div>
+      <div className="adm-filters">
+        <input placeholder="Search ticker" value={q} onChange={(e) => setQ(e.target.value)} />
+        {tab !== 'resolutions' && (
+          <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">Any status</option>
+            {['PENDING', 'POSTING', 'COMPLETED', 'FAILED'].map((x) => <option key={x}>{x}</option>)}
+          </select>
+        )}
+      </div>
+      {error && <p className="adm-error" role="alert">{error}</p>}
+      <section className="adm-card adm-scroll">
+        {tab === 'contracts' && (
+          <table className="adm-table adm-click"><thead><tr><th>Contract</th><th>Status</th><th>Outcome</th><th>Total payout</th><th>Positions</th><th>Started</th></tr></thead><tbody>
+            {(items || []).map((x) => <tr key={x.ticker} onClick={() => setOpen(x.ticker)}><td>{x.ticker}</td><td>{x.status}</td><td>{x.numeric_value ?? x.categorical_value ?? '—'}</td><td>{usdc(x.total_payout_micro_usdc)}</td><td>{num(x.positions_settled)}</td><td>{ago(x.started_at)}</td></tr>)}
+            {items && items.length === 0 && <tr><td colSpan="6" className="adm-muted">No settlements yet.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'events' && (
+          <table className="adm-table adm-click"><thead><tr><th>Event</th><th>Status</th><th>Credits</th><th>Debits</th><th>Accounts</th><th>Started</th></tr></thead><tbody>
+            {(items || []).map((x) => <tr key={x.event_ticker} onClick={() => setOpen(x.event_ticker)}><td>{x.event_ticker}</td><td>{x.status}</td><td>{usdc(x.total_credits_micro_usdc)}</td><td>{usdc(x.total_debits_micro_usdc)}</td><td>{num(x.accounts_settled)}</td><td>{ago(x.started_at)}</td></tr>)}
+            {items && items.length === 0 && <tr><td colSpan="6" className="adm-muted">No event settlements yet.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'resolutions' && (
+          <table className="adm-table"><thead><tr><th>Event</th><th>Status</th><th>Value</th><th>Attestors</th><th>Finalized</th></tr></thead><tbody>
+            {(items || []).map((x) => <tr key={x.event_ticker}><td>{x.event_ticker}</td><td>{x.status}</td><td>{x.numeric_value ?? x.categorical_value ?? '—'}</td><td>{x.attestor_count}/{x.required_quorum}</td><td>{ago(x.finalized_at)}</td></tr>)}
+            {items && items.length === 0 && <tr><td colSpan="5" className="adm-muted">No resolutions.</td></tr>}
+          </tbody></table>
+        )}
+      </section>
+      {open && (
+        <Detail title={`${tab === 'contracts' ? 'Settlement' : 'Event settlement'} ${open}`} onClose={close}>
+          {!detail && <p className="adm-muted">Loading…</p>}
+          {detail?.error && <p className="adm-error">Could not load.</p>}
+          {detail?.settlement && (
+            <>
+              <pre className="adm-json">{JSON.stringify(detail.settlement, null, 2)}</pre>
+              <h3>{tab === 'contracts' ? 'Payouts' : 'Lines'} (largest 300)</h3>
+              <table className="adm-table"><thead><tr><th>User</th><th>{tab === 'contracts' ? 'Position' : 'Margin released'}</th><th>{tab === 'contracts' ? 'Payout' : 'Net'}</th><th>Status</th></tr></thead><tbody>
+                {(detail.payouts || detail.lines).map((l, i) => <tr key={i}><td>{l.user_id}</td><td>{tab === 'contracts' ? num(l.position_qty) : usdc(l.margin_released_micro_usdc)}</td><td>{usdc(l.payout_micro_usdc ?? l.net_micro_usdc)}</td><td>{l.status}</td></tr>)}
+              </tbody></table>
+            </>
+          )}
+        </Detail>
+      )}
+    </>
+  )
+}
+
+function TxDetail({ token, txId, onClose }) {
+  const [d, setD] = useState(null)
+  const [err, setErr] = useState('')
+  useEffect(() => { api(`/admin/v1/ledger/transactions/${txId}`, { token }).then(setD).catch((e) => setErr(e.message)) }, [token, txId])
+  return (
+    <Detail title={`Transaction ${txId}`} onClose={onClose}>
+      {err && <p className="adm-error">{err}</p>}
+      {d && (
+        <>
+          <p>{d.reason_code} · {dt(d.posted_at)} · <span className={d.balanced ? 'adm-ok' : 'adm-bad'}>{d.balanced ? 'balanced' : 'NOT BALANCED'}</span> (debits {usdc(d.total_debits_micro_usdc)}, credits {usdc(d.total_credits_micro_usdc)})</p>
+          <table className="adm-table"><thead><tr><th>Account</th><th>Dr/Cr</th><th>Amount</th><th>Memo</th></tr></thead><tbody>
+            {d.entries.map((e) => <tr key={e.entry_id}><td>{e.account_code}</td><td>{e.direction}</td><td>{usdc(e.amount_micro_usdc)}</td><td className="adm-small">{e.memo || ''}</td></tr>)}
+          </tbody></table>
+          <pre className="adm-json">{JSON.stringify(d.metadata, null, 2)}</pre>
+        </>
+      )}
+    </Detail>
+  )
+}
+
+function Ledger({ token, onSignOut }) {
+  const [tab, setTab] = useState('accounts')
+  const [q, setQ] = useState('')
+  const [type, setType] = useState('')
+  const [reason, setReason] = useState('')
+  const [account, setAccount] = useState(null)
+  const [tx, setTx] = useState(null)
+  const [before, setBefore] = useState({})
+  const [history, setHistory] = useState([])
+  const accounts = useList(token, '/admin/v1/ledger/accounts', tab === 'accounts' ? { q, type } : null, onSignOut)
+  const txs = useList(token, '/admin/v1/ledger/transactions', tab === 'transactions' ? { reason_code: reason, ...before } : null, onSignOut)
+  const holds = useList(token, '/admin/v1/ledger/holds', tab === 'holds' ? { status: type, user_id: q } : null, onSignOut)
+  const entries = useList(token, account ? `/admin/v1/ledger/accounts/${account.account_id}/entries` : '', account ? before : null, onSignOut)
+  const err = accounts.error || txs.error || holds.error
+  const next = tab === 'transactions' ? txs.data?.next_before : null
+  return (
+    <>
+      <h1 className="adm-h1">Ledger</h1>
+      <div className="adm-tabs">
+        {['accounts', 'transactions', 'holds'].map((t) => <button key={t} className={t === tab ? 'on' : ''} onClick={() => { setTab(t); setQ(''); setType(''); setBefore({}); setHistory([]) }}>{t}</button>)}
+      </div>
+      <div className="adm-filters">
+        {tab === 'accounts' && <><input placeholder="Search account code or user" value={q} onChange={(e) => setQ(e.target.value)} />
+          <select value={type} onChange={(e) => setType(e.target.value)}><option value="">Any type</option>{['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'].map((x) => <option key={x}>{x}</option>)}</select></>}
+        {tab === 'transactions' && <input placeholder="Reason code (exact), e.g. TRADE_FEE" value={reason} onChange={(e) => { setReason(e.target.value); setBefore({}); setHistory([]) }} />}
+        {tab === 'holds' && <><input placeholder="User id" value={q} onChange={(e) => setQ(e.target.value)} />
+          <select value={type} onChange={(e) => setType(e.target.value)}><option value="">Any status</option><option>ACTIVE</option><option>CLOSED</option></select></>}
+      </div>
+      {err && <p className="adm-error" role="alert">{err}</p>}
+      <section className="adm-card adm-scroll">
+        {tab === 'accounts' && (
+          <table className="adm-table adm-click"><thead><tr><th>Account</th><th>Type</th><th>Balance</th><th>Last entry</th></tr></thead><tbody>
+            {(accounts.data?.items || []).map((a) => <tr key={a.account_id} onClick={() => { setAccount(a); setBefore({}) }}><td><strong>{a.account_code}</strong>{!a.user_id && <span className="adm-pill"> house</span>}</td><td>{a.account_type}</td><td>{a.balance_micro_usdc == null ? '—' : usdc(a.balance_micro_usdc)}</td><td>{ago(a.last_entry_at)}</td></tr>)}
+          </tbody></table>
+        )}
+        {tab === 'transactions' && (
+          <table className="adm-table adm-click"><thead><tr><th>Transaction</th><th>Reason</th><th>Posted</th></tr></thead><tbody>
+            {(txs.data?.items || []).map((t) => <tr key={t.tx_id} onClick={() => setTx(t.tx_id)}><td>{t.tx_id}</td><td>{t.reason_code}</td><td>{dt(t.posted_at)}</td></tr>)}
+          </tbody></table>
+        )}
+        {tab === 'holds' && (
+          <table className="adm-table"><thead><tr><th>Hold</th><th>User</th><th>Amount</th><th>Committed</th><th>Released</th><th>Status</th><th>Created</th></tr></thead><tbody>
+            {(holds.data?.items || []).map((h) => <tr key={h.hold_id}><td className="adm-small">{h.hold_id}</td><td>{h.user_id}</td><td>{usdc(h.amount_micro_usdc)}</td><td>{usdc(h.committed_micro_usdc)}</td><td>{usdc(h.released_micro_usdc)}</td><td>{h.status}</td><td>{ago(h.created_at)}</td></tr>)}
+          </tbody></table>
+        )}
+      </section>
+      {tab === 'transactions' && (
+        <div className="adm-pager">
+          <button className="adm-ghost" disabled={history.length === 0} onClick={() => { setBefore(history[history.length - 1]); setHistory(history.slice(0, -1)) }}>Newer</button>
+          <button className="adm-ghost" disabled={!next} onClick={() => { setHistory([...history, before]); setBefore({ before: next }) }}>Older</button>
+        </div>
+      )}
+      {account && (
+        <Detail title={`Account ${account.account_code}`} onClose={() => { setAccount(null); setBefore({}) }}>
+          <table className="adm-table adm-click"><thead><tr><th>When</th><th>Dr/Cr</th><th>Amount</th><th>Balance after</th><th>Tx</th></tr></thead><tbody>
+            {(entries.data?.items || []).map((e) => <tr key={e.entry_id} onClick={() => setTx(e.tx_id)}><td>{dt(e.posted_at)}</td><td>{e.direction}</td><td>{usdc(e.amount_micro_usdc)}</td><td>{usdc(e.balance_micro_usdc)}</td><td>{e.tx_id}</td></tr>)}
+          </tbody></table>
+          <div className="adm-pager"><button className="adm-ghost" disabled={!entries.data?.next_before} onClick={() => setBefore({ before: entries.data.next_before })}>Older</button></div>
+        </Detail>
+      )}
+      {tx && <TxDetail token={token} txId={tx} onClose={() => setTx(null)} />}
+    </>
+  )
+}
+
+const PAGES = [['overview', 'Overview'], ['contracts', 'Contracts'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['health', 'System health']]
 
 function Dashboard({ token, operator, onSignOut }) {
   const [data, setData] = useState(null)
@@ -714,6 +986,9 @@ function Dashboard({ token, operator, onSignOut }) {
         {PAGES.map(([k, label]) => <button key={k} className={k === page ? 'on' : ''} onClick={() => go(k)}>{label}</button>)}
       </nav>
       <main className="adm-page">
+      {page === 'orders' && <Orders token={token} onSignOut={onSignOut} />}
+      {page === 'ledger' && <Ledger token={token} onSignOut={onSignOut} />}
+      {page === 'settlements' && <Settlements token={token} onSignOut={onSignOut} />}
       {page === 'contracts' && <Contracts token={token} onSignOut={onSignOut} />}
       {page === 'users' && <Users token={token} onSignOut={onSignOut} />}
       {page === 'health' && <Health token={token} onSignOut={onSignOut} />}

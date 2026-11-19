@@ -28,7 +28,7 @@ pub struct UsersQuery {
     offset: Option<i64>,
 }
 
-fn ts(v: Option<DateTime<Utc>>) -> Value {
+pub fn ts(v: Option<DateTime<Utc>>) -> Value {
     v.map(|t| json!(t.to_rfc3339())).unwrap_or(Value::Null)
 }
 
