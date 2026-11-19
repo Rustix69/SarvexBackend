@@ -230,6 +230,81 @@ async fn users_and_health() {
         StatusCode::NOT_FOUND
     );
 
+    // Order, fill, settlement and ledger explorers: every list answers, bad filters are refused.
+    for path in [
+        "/admin/v1/orders?limit=5",
+        "/admin/v1/orders?user_id=u_nobody&status=OPEN&side=1&from=2020-01-01T00:00:00Z&before_ts=2099-01-01T00:00:00Z&before_id=z",
+        "/admin/v1/fills?limit=5&before_seq=999999999",
+        "/admin/v1/trigger-orders",
+        "/admin/v1/settlements",
+        "/admin/v1/event-settlements?status=COMPLETED",
+        "/admin/v1/resolutions?q=x",
+        "/admin/v1/ledger/accounts?type=REVENUE",
+        "/admin/v1/ledger/accounts/1/entries",
+        "/admin/v1/ledger/transactions?reason_code=X",
+        "/admin/v1/ledger/holds?status=ACTIVE",
+    ] {
+        let (status, body) = call(&app, "GET", path, Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    }
+    for bad in [
+        "/admin/v1/orders?status=NOPE",
+        "/admin/v1/settlements?status=NOPE",
+        "/admin/v1/ledger/accounts?type=NOPE",
+        "/admin/v1/ledger/holds?status=NOPE",
+    ] {
+        assert_eq!(
+            call(&app, "GET", bad, Some(&token), None).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    for missing in [
+        "/admin/v1/orders/no-such-order",
+        "/admin/v1/settlements/NO-SUCH",
+        "/admin/v1/event-settlements/NO-SUCH",
+        "/admin/v1/ledger/transactions/999999999",
+    ] {
+        assert_eq!(
+            call(&app, "GET", missing, Some(&token), None).await.0,
+            StatusCode::NOT_FOUND,
+            "{missing}"
+        );
+    }
+    // A real transaction and order, so the detail views run against rows.
+    let tx: Option<i64> =
+        sqlx::query_scalar("SELECT tx_id FROM ledger.transactions ORDER BY tx_id DESC LIMIT 1")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    if let Some(tx) = tx {
+        let (status, d) = call(
+            &app,
+            "GET",
+            &format!("/admin/v1/ledger/transactions/{tx}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{d}");
+        assert_eq!(d["balanced"], true);
+    }
+    let order: Option<String> = sqlx::query_scalar("SELECT order_id FROM orders.orders LIMIT 1")
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+    if let Some(o) = order {
+        let (status, d) = call(
+            &app,
+            "GET",
+            &format!("/admin/v1/orders/{o}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{d}");
+    }
+
     sqlx::query("DELETE FROM auth.users WHERE user_id = 'u_p2_alice'")
         .execute(&pool)
         .await

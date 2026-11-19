@@ -6,7 +6,10 @@ pub mod config;
 pub mod contracts;
 pub mod error;
 pub mod health;
+pub mod ledger;
+pub mod orders;
 pub mod overview;
+pub mod settlements;
 pub mod snapshots;
 pub mod totp;
 pub mod twofactor;
@@ -68,6 +71,35 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/v1/auth/password", post(auth::change_password))
         .route("/admin/v1/overview", get(overview::overview))
         .route("/admin/v1/audit", get(audit::list))
+        .route("/admin/v1/orders", get(orders::orders))
+        .route("/admin/v1/orders/{order_id}", get(orders::order_detail))
+        .route("/admin/v1/fills", get(orders::fills))
+        .route("/admin/v1/trigger-orders", get(orders::triggers))
+        .route("/admin/v1/settlements", get(settlements::settlements))
+        .route(
+            "/admin/v1/settlements/{ticker}",
+            get(settlements::settlement_detail),
+        )
+        .route(
+            "/admin/v1/event-settlements",
+            get(settlements::event_settlements),
+        )
+        .route(
+            "/admin/v1/event-settlements/{event_ticker}",
+            get(settlements::event_settlement_detail),
+        )
+        .route("/admin/v1/resolutions", get(settlements::resolutions))
+        .route("/admin/v1/ledger/accounts", get(ledger::accounts))
+        .route(
+            "/admin/v1/ledger/accounts/{account_id}/entries",
+            get(ledger::account_entries),
+        )
+        .route("/admin/v1/ledger/transactions", get(ledger::transactions))
+        .route(
+            "/admin/v1/ledger/transactions/{tx_id}",
+            get(ledger::transaction_detail),
+        )
+        .route("/admin/v1/ledger/holds", get(ledger::holds))
         .route("/admin/v1/contracts", get(contracts::list))
         .route("/admin/v1/contracts/{ticker}", get(contracts::detail))
         .route("/admin/v1/users", get(users::list))

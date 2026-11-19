@@ -99,3 +99,8 @@ html, body { background: #111113; margin: 0; }
 }
 
 .adm-json { margin:0; font-size:.8rem; white-space:pre-wrap; word-break:break-word; }
+
+.adm-wide { max-width:900px; width:94vw; max-height:88vh; overflow:auto; }
+.adm-row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.adm-ok { color:#2e9e5b; font-weight:600; }
+.adm-dialog h3 { margin:14px 0 6px; font-size:1rem; }
