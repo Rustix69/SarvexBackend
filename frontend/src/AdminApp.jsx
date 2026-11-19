@@ -507,7 +507,163 @@ function Users({ token, onSignOut }) {
   )
 }
 
-const PAGES = [['overview', 'Overview'], ['users', 'Users'], ['health', 'System health']]
+function ContractDetail({ token, ticker, onBack, onSignOut }) {
+  const [d, setD] = useState(null)
+  const [error, setError] = useState('')
+  const [tab, setTab] = useState('overview')
+  useEffect(() => {
+    let live = true
+    api(`/admin/v1/contracts/${encodeURIComponent(ticker)}`, { token })
+      .then((r) => live && setD(r))
+      .catch((err) => { if (err.status === 401) onSignOut(); else if (live) setError(err.message) })
+    return () => { live = false }
+  }, [token, ticker, onSignOut])
+  if (error) return <><button className="adm-ghost" onClick={onBack}>← Contracts</button><p className="adm-error">{error}</p></>
+  if (!d) return <p className="adm-muted">Loading…</p>
+  const c = d.contract
+  const levels = (x) => (Array.isArray(x) ? x : [])
+  const lvl = (l) => (Array.isArray(l) ? `${l[0]} × ${num(l[1])}` : `${l.price_ticks ?? l.price} × ${num(l.total_qty)}`)
+  return (
+    <>
+      <button className="adm-ghost" onClick={onBack}>← Contracts</button>
+      <h1 className="adm-h1">{c.ticker} <span className="adm-pill">{c.state}</span></h1>
+      <p className="adm-muted">{c.question || c.underlying || ''}</p>
+      <section className="adm-grid adm-grid-sm">
+        <Tile label="Kind" value={c.kind} sub={`event ${c.event_ticker}`} />
+        <Tile label="Closes" value={c.close_at ? new Date(c.close_at).toLocaleString() : '—'} sub={c.close_at ? ago(c.close_at) : undefined} />
+        <Tile label="Last trade" value={d.trades[0] ? d.trades[0].price_ticks : '—'} sub={d.trades[0] ? ago(d.trades[0].created_at) : 'no trades'} />
+        <Tile label="Best bid / ask" value={d.book ? `${d.book.best_bid ?? '—'} / ${d.book.best_ask ?? '—'}` : '—'} sub={d.book ? `snapshot ${ago(d.book.taken_at)}` : undefined} />
+        {d.settlement && <Tile label="Settlement" value={d.settlement.status} sub={`${usdc(d.settlement.total_payout_micro_usdc)} to ${num(d.settlement.positions_settled)} positions`} />}
+        {d.resolution && <Tile label="Resolution" value={d.resolution.status} sub={`${d.resolution.numeric_value ?? d.resolution.categorical_value ?? 'no value yet'}, attestors ${d.resolution.attestors}`} />}
+      </section>
+      <div className="adm-tabs">
+        {['overview', 'book', 'trades', 'holders', 'chart', 'history'].map((t) => <button key={t} className={t === tab ? 'on' : ''} onClick={() => setTab(t)}>{t}</button>)}
+      </div>
+      <section className="adm-card adm-scroll">
+        {tab === 'overview' && <pre className="adm-json">{JSON.stringify(c, null, 2)}</pre>}
+        {tab === 'book' && (d.book ? (
+          <table className="adm-table"><thead><tr><th>Bids (price × qty)</th><th>Asks (price × qty)</th></tr></thead><tbody>
+            {Array.from({ length: Math.max(levels(d.book.bids).length, levels(d.book.asks).length) }, (_, i) => (
+              <tr key={i}><td>{levels(d.book.bids)[i] ? lvl(levels(d.book.bids)[i]) : ''}</td><td>{levels(d.book.asks)[i] ? lvl(levels(d.book.asks)[i]) : ''}</td></tr>
+            ))}
+          </tbody></table>
+        ) : <p className="adm-muted">No snapshot yet.</p>)}
+        {tab === 'trades' && (
+          <table className="adm-table"><thead><tr><th>When</th><th>Price</th><th>Qty</th><th>Maker</th><th>Taker</th></tr></thead><tbody>
+            {d.trades.map((t, i) => <tr key={i}><td>{ago(t.created_at)}</td><td>{t.price_ticks}</td><td>{num(t.count)}</td><td>{t.maker_user_id}</td><td>{t.taker_user_id}</td></tr>)}
+            {d.trades.length === 0 && <tr><td colSpan="5" className="adm-muted">No trades.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'holders' && (
+          <table className="adm-table"><thead><tr><th>User</th><th>Net quantity</th></tr></thead><tbody>
+            {d.holders.map((h) => <tr key={h.user_id}><td>{h.user_id}</td><td>{num(h.net_qty)}</td></tr>)}
+            {d.holders.length === 0 && <tr><td colSpan="2" className="adm-muted">No open positions.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'chart' && (
+          <table className="adm-table"><thead><tr><th>Hour</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr></thead><tbody>
+            {d.candles.map((k) => <tr key={k.hour}><td>{new Date(k.hour).toLocaleString()}</td><td>{k.open}</td><td>{k.high}</td><td>{k.low}</td><td>{k.close}</td><td>{num(k.volume)}</td></tr>)}
+            {d.candles.length === 0 && <tr><td colSpan="6" className="adm-muted">No trades in the last 48 hours.</td></tr>}
+          </tbody></table>
+        )}
+        {tab === 'history' && (
+          <table className="adm-table"><thead><tr><th>When</th><th>Change</th><th>By</th><th>Reason</th></tr></thead><tbody>
+            {d.history.map((h, i) => <tr key={i}><td>{ago(h.changed_at)}</td><td>{h.old_state || '—'} → {h.new_state}</td><td>{h.changed_by || '—'}</td><td>{h.reason || ''}</td></tr>)}
+            {d.history.length === 0 && <tr><td colSpan="4" className="adm-muted">No state changes recorded.</td></tr>}
+          </tbody></table>
+        )}
+      </section>
+    </>
+  )
+}
+
+function Contracts({ token, onSignOut }) {
+  const [rows, setRows] = useState(null)
+  const [total, setTotal] = useState(0)
+  const [error, setError] = useState('')
+  const [q, setQ] = useState('')
+  const [stateF, setStateF] = useState('OPEN')
+  const [kind, setKind] = useState('')
+  const [chip, setChip] = useState('')
+  const [sort, setSort] = useState('close_at')
+  const [offset, setOffset] = useState(0)
+  const [selected, setSelected] = useState(null)
+  const LIMIT = 50
+  useEffect(() => {
+    if (selected) return undefined
+    let live = true
+    const t = setTimeout(() => {
+      const qs = new URLSearchParams({ sort, limit: LIMIT, offset })
+      if (stateF) qs.set('state', stateF)
+      if (kind) qs.set('kind', kind)
+      if (q.trim()) qs.set('q', q.trim())
+      if (chip === 'past') qs.set('open_past_close', 'true')
+      if (chip === 'soon') qs.set('closing_within_hours', '24')
+      api(`/admin/v1/contracts?${qs}`, { token })
+        .then((r) => { if (live) { setRows(r.items); setTotal(r.total); setError('') } })
+        .catch((err) => { if (err.status === 401) onSignOut(); else if (live) setError(err.message) })
+    }, 250)
+    return () => { live = false; clearTimeout(t) }
+  }, [token, q, stateF, kind, chip, sort, offset, selected, onSignOut])
+  if (selected) return <ContractDetail token={token} ticker={selected} onBack={() => setSelected(null)} onSignOut={onSignOut} />
+  const reset = (fn) => (e) => { fn(e.target.value); setOffset(0) }
+  return (
+    <>
+      <h1 className="adm-h1">Contracts</h1>
+      <div className="adm-filters">
+        <input placeholder="Search ticker, question or event" value={q} onChange={reset(setQ)} />
+        <select value={stateF} onChange={reset(setStateF)}>
+          <option value="">Any state</option>
+          {['DRAFT', 'LISTED', 'OPEN', 'HALTED', 'CLOSED', 'RESOLVING', 'SETTLED', 'CANCELLED'].map((x) => <option key={x}>{x}</option>)}
+        </select>
+        <select value={kind} onChange={reset(setKind)}>
+          <option value="">Binary and futures</option>
+          <option value="BINARY">Binary</option>
+          <option value="FUTURES">Futures</option>
+        </select>
+        <select value={sort} onChange={reset(setSort)}>
+          <option value="close_at">Closing soonest</option>
+          <option value="volume_24h">Most volume (24h)</option>
+          <option value="created_at">Newest</option>
+          <option value="ticker">Ticker</option>
+        </select>
+        <select value={chip} onChange={reset(setChip)}>
+          <option value="">No quick filter</option>
+          <option value="past">Open past close time</option>
+          <option value="soon">Closing in 24 hours</option>
+        </select>
+      </div>
+      {error && <p className="adm-error" role="alert">{error}</p>}
+      <section className="adm-card adm-scroll">
+        <table className="adm-table adm-click">
+          <thead><tr><th>Contract</th><th>State</th><th>Closes</th><th>Last</th><th>Bid / Ask</th><th>Fills 24h</th><th>Resting</th><th>Last trade</th></tr></thead>
+          <tbody>
+            {(rows || []).map((c) => (
+              <tr key={c.ticker} onClick={() => setSelected(c.ticker)}>
+                <td><strong>{c.ticker}</strong><div className="adm-muted adm-small">{(c.question || '').slice(0, 70)}</div></td>
+                <td>{c.state}</td>
+                <td>{c.close_at ? new Date(c.close_at).toLocaleString() : '—'}</td>
+                <td>{c.last_price_ticks ?? '—'}</td>
+                <td>{c.best_bid ?? '—'} / {c.best_ask ?? '—'}</td>
+                <td>{num(c.fills_24h)}</td>
+                <td>{num(c.open_orders)}</td>
+                <td>{ago(c.last_trade_at)}</td>
+              </tr>
+            ))}
+            {rows && rows.length === 0 && <tr><td colSpan="8" className="adm-muted">No contracts match.</td></tr>}
+          </tbody>
+        </table>
+      </section>
+      <div className="adm-pager">
+        <button className="adm-ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - LIMIT))}>Previous</button>
+        <span className="adm-muted adm-small">{total ? `${offset + 1}–${Math.min(offset + LIMIT, total)} of ${num(total)}` : '0'}</span>
+        <button className="adm-ghost" disabled={offset + LIMIT >= total} onClick={() => setOffset(offset + LIMIT)}>Next</button>
+      </div>
+    </>
+  )
+}
+
+const PAGES = [['overview', 'Overview'], ['contracts', 'Contracts'], ['users', 'Users'], ['health', 'System health']]
 
 function Dashboard({ token, operator, onSignOut }) {
   const [data, setData] = useState(null)
@@ -558,6 +714,7 @@ function Dashboard({ token, operator, onSignOut }) {
         {PAGES.map(([k, label]) => <button key={k} className={k === page ? 'on' : ''} onClick={() => go(k)}>{label}</button>)}
       </nav>
       <main className="adm-page">
+      {page === 'contracts' && <Contracts token={token} onSignOut={onSignOut} />}
       {page === 'users' && <Users token={token} onSignOut={onSignOut} />}
       {page === 'health' && <Health token={token} onSignOut={onSignOut} />}
       {page === 'overview' && error && <p className="adm-error" role="alert">{error}</p>}
