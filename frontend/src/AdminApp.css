@@ -114,3 +114,6 @@ html, body { background: #111113; margin: 0; }
 .adm-heat-row span { width:34px; flex:none; }
 .adm-heat-row i { flex:1; height:16px; background:#4c8bf5; border-radius:1px; }
 .adm-link { background:none; border:0; color:#4c8bf5; cursor:pointer; padding:0; font:inherit; text-decoration:underline; }
+
+.adm-search { min-width: 220px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--adm-border, #3a3f4b); background: transparent; color: inherit; }
+.adm-pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 60vh; overflow: auto; }
