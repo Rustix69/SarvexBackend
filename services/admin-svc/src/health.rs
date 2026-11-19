@@ -74,6 +74,28 @@ async fn backlog(
     }
 }
 
+/// A table that is only ever written. Counting its rows would scan millions of them on every
+/// refresh, so report the planner's estimate and its size on disk instead.
+async fn unread_table(pool: &sqlx::PgPool, name: &str, table: &str) -> Value {
+    match sqlx::query(
+        "SELECT reltuples::bigint AS rows, pg_total_relation_size(oid) AS bytes FROM pg_class WHERE oid = $1::regclass",
+    )
+    .bind(table)
+    .fetch_one(pool)
+    .await
+    {
+        Ok(r) => json!({
+            "name": name,
+            "pending": r.get::<i64, _>("rows").max(0),
+            "failed": 0,
+            "oldest_pending_age_s": null,
+            "estimated": true,
+            "size_bytes": r.get::<i64, _>("bytes"),
+        }),
+        Err(e) => json!({"name": name, "error": e.to_string()}),
+    }
+}
+
 pub async fn health(
     State(state): State<AppState>,
     _operator: Operator,
@@ -99,13 +121,10 @@ pub async fn health(
             "created_at",
         )
         .await,
-        backlog(
+        unread_table(
             pool,
-            "Ledger events",
+            "Ledger events (nothing reads this)",
             "ledger.ledger_event_outbox",
-            "status = 'PENDING'",
-            "status = 'FAILED'",
-            "created_at",
         )
         .await,
         backlog(
