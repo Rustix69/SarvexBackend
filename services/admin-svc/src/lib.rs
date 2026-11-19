@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod contracts;
 pub mod error;
 pub mod health;
 pub mod overview;
@@ -67,6 +68,8 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/v1/auth/password", post(auth::change_password))
         .route("/admin/v1/overview", get(overview::overview))
         .route("/admin/v1/audit", get(audit::list))
+        .route("/admin/v1/contracts", get(contracts::list))
+        .route("/admin/v1/contracts/{ticker}", get(contracts::detail))
         .route("/admin/v1/users", get(users::list))
         .route("/admin/v1/users/{user_id}", get(users::profile))
         .route("/admin/v1/system/health", get(health::health))

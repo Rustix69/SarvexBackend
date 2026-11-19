@@ -97,3 +97,5 @@ html, body { background: #111113; margin: 0; }
   .adm-layout { flex-direction:column; }
   .adm-side { width:100%; flex-direction:row; overflow-x:auto; position:static; padding:8px 12px 0; }
 }
+
+.adm-json { margin:0; font-size:.8rem; white-space:pre-wrap; word-break:break-word; }

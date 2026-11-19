@@ -173,6 +173,63 @@ async fn users_and_health() {
     }
     assert!(health["position_lag"].is_array());
 
+    // Contract catalog: filters validate, and a seeded contract opens with all its parts.
+    for bad in [
+        "/admin/v1/contracts?state=NOPE",
+        "/admin/v1/contracts?kind=x",
+        "/admin/v1/contracts?sort=id;drop",
+    ] {
+        assert_eq!(
+            call(&app, "GET", bad, Some(&token), None).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let (status, cl) = call(
+        &app,
+        "GET",
+        "/admin/v1/contracts?limit=5&sort=volume_24h&open_past_close=true&closing_within_hours=48",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cl}");
+    let (status, cl) = call(
+        &app,
+        "GET",
+        "/admin/v1/contracts?limit=5",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cl}");
+    if let Some(first) = cl["items"].get(0) {
+        let t = first["ticker"].as_str().unwrap();
+        let (status, d) = call(
+            &app,
+            "GET",
+            &format!("/admin/v1/contracts/{t}"),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{d}");
+        assert_eq!(d["contract"]["ticker"], t);
+        assert!(d["trades"].is_array() && d["holders"].is_array() && d["candles"].is_array());
+    }
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/admin/v1/contracts/NO-SUCH-TICKER",
+            Some(&token),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
     sqlx::query("DELETE FROM auth.users WHERE user_id = 'u_p2_alice'")
         .execute(&pool)
         .await
