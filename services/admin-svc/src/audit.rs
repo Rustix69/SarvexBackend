@@ -40,6 +40,16 @@ pub struct AuditQuery {
     action: Option<String>,
     /// Page back: only rows with an id below this (use the previous `next_before`).
     before: Option<i64>,
+    operator: Option<String>,
+    target_type: Option<String>,
+    target_id: Option<String>,
+    /// Inclusive start / exclusive end, RFC 3339.
+    from: Option<chrono::DateTime<chrono::Utc>>,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn blank_none(v: &Option<String>) -> Option<&str> {
+    v.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
 pub fn clamp_limit(requested: Option<i64>) -> i64 {
@@ -54,11 +64,19 @@ pub async fn list(
     let limit = clamp_limit(query.limit);
     let rows = sqlx::query(
         "SELECT audit_id, operator_username, action, target_type, target_id, detail, created_at FROM admin.audit_log \
-         WHERE ($1::text IS NULL OR action = $1) AND ($2::bigint IS NULL OR audit_id < $2) ORDER BY audit_id DESC LIMIT $3",
+         WHERE ($1::text IS NULL OR action = $1) AND ($2::bigint IS NULL OR audit_id < $2) \
+           AND ($4::text IS NULL OR operator_username = $4) AND ($5::text IS NULL OR target_type = $5) \
+           AND ($6::text IS NULL OR target_id = $6) AND ($7::timestamptz IS NULL OR created_at >= $7) \
+           AND ($8::timestamptz IS NULL OR created_at < $8) ORDER BY audit_id DESC LIMIT $3",
     )
-    .bind(query.action.as_deref())
+    .bind(blank_none(&query.action))
     .bind(query.before)
     .bind(limit)
+    .bind(blank_none(&query.operator))
+    .bind(blank_none(&query.target_type))
+    .bind(blank_none(&query.target_id))
+    .bind(query.from)
+    .bind(query.to)
     .fetch_all(&state.pool)
     .await?;
     let items: Vec<Value> = rows

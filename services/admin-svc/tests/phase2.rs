@@ -317,6 +317,9 @@ async fn users_and_health() {
         "/admin/v1/analytics/heatmap",
         "/admin/v1/analytics/bot-share?days=7",
         "/admin/v1/analytics/orders",
+        "/admin/v1/audit?operator=nobody&target_type=user&from=2020-01-01T00:00:00Z&to=2100-01-01T00:00:00Z",
+        "/admin/v1/search?q=alice",
+        "/admin/v1/search?q=%25%27%3B--",
         "/admin/v1/overview",
     ] {
         let (status, body) = call(&app, "GET", path, Some(&token), None).await;
@@ -331,6 +334,14 @@ async fn users_and_health() {
     )
     .await;
     assert_eq!(daily["days"].as_array().unwrap().len(), 7);
+    let (_, found) = call(&app, "GET", "/admin/v1/search?q=u_p2_al", Some(&token), None).await;
+    assert_eq!(found["users"][0]["user_id"], "u_p2_alice");
+    for bad in ["/admin/v1/search?q=a", "/admin/v1/search", "/admin/v1/audit?from=notadate"] {
+        let (st, _) = call(&app, "GET", bad, Some(&token), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (st, _) = call(&app, "GET", "/admin/v1/search?q=alice", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
     let (_, heat) = call(
         &app,
         "GET",

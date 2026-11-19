@@ -1062,7 +1062,85 @@ function Analytics({ token, onSignOut }) {
   )
 }
 
-const PAGES = [['overview', 'Overview'], ['analytics', 'Analytics'], ['contracts', 'Contracts'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['health', 'System health']]
+function Audit({ token, onSignOut }) {
+  const [f, setF] = useState({ operator: '', action: '', target_type: '', target_id: '', from: '', to: '' })
+  const [cursor, setCursor] = useState({})
+  const [history, setHistory] = useState([])
+  const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setCursor({}); setHistory([]) }
+  const iso = (d) => (d ? new Date(`${d}T00:00:00Z`).toISOString() : '')
+  const { data, error } = useList(token, '/admin/v1/audit', { ...f, from: iso(f.from), to: f.to ? new Date(new Date(`${f.to}T00:00:00Z`).getTime() + 86400000).toISOString() : '', limit: 50, ...cursor }, onSignOut)
+  const items = data?.items
+  const next = data?.next_before ? { before: data.next_before } : null
+  const [open, setOpen] = useState(null)
+  return (
+    <>
+      <h1 className="adm-h1">Audit log</h1>
+      <p className="adm-muted adm-small">Everything operators did. Rows cannot be changed or deleted.</p>
+      <div className="adm-filters">
+        <input placeholder="Operator" value={f.operator} onChange={set('operator')} />
+        <input placeholder="Action (e.g. operator.login)" value={f.action} onChange={set('action')} />
+        <input placeholder="Target type" value={f.target_type} onChange={set('target_type')} />
+        <input placeholder="Target id" value={f.target_id} onChange={set('target_id')} />
+        <label className="adm-small">From <input type="date" value={f.from} onChange={set('from')} /></label>
+        <label className="adm-small">To <input type="date" value={f.to} onChange={set('to')} /></label>
+      </div>
+      {error && <p className="adm-error" role="alert">{error}</p>}
+      <section className="adm-card adm-scroll">
+        <table className="adm-table adm-click"><thead><tr><th>When</th><th>Operator</th><th>Action</th><th>Target</th></tr></thead><tbody>
+          {(items || []).map((a) => <tr key={a.audit_id} onClick={() => setOpen(a)}><td>{dt(a.created_at)}</td><td>{a.operator || '—'}</td><td>{a.action}</td><td>{a.target_type} {a.target_id}</td></tr>)}
+          {items && items.length === 0 && <tr><td colSpan="4" className="adm-muted">No entries match.</td></tr>}
+        </tbody></table>
+      </section>
+      <div className="adm-pager">
+        <button className="adm-ghost" disabled={history.length === 0} onClick={() => { setCursor(history[history.length - 1]); setHistory(history.slice(0, -1)) }}>Newer</button>
+        <button className="adm-ghost" disabled={!next} onClick={() => { setHistory([...history, cursor]); setCursor(next) }}>Older</button>
+      </div>
+      {open && <Detail title={`${open.action} by ${open.operator || 'nobody'}`} onClose={() => setOpen(null)}>
+        <p className="adm-small adm-muted">{dt(open.created_at)} · {open.target_type} {open.target_id}</p>
+        <pre className="adm-pre">{JSON.stringify(open.detail, null, 2)}</pre>
+      </Detail>}
+    </>
+  )
+}
+
+function Group({ title, rows, children }) {
+  return rows?.length ? <section className="adm-card"><h2>{title}</h2><table className="adm-table adm-click"><tbody>{rows.map(children)}</tbody></table></section> : null
+}
+
+function SearchResults({ token, q, onSignOut }) {
+  const [state, setState] = useState({ q: null, data: null, error: '' })
+  const [view, setView] = useState(null)
+  useEffect(() => {
+    let live = true
+    api(`/admin/v1/search?${qstr({ q })}`, { token })
+      .then((data) => live && setState({ q, data, error: '' }))
+      .catch((err) => { if (err.status === 401) onSignOut(); else if (live) setState({ q, data: null, error: err.message }) })
+    return () => { live = false }
+  }, [token, q, onSignOut])
+  if (view?.kind === 'user') return <UserProfile token={token} userId={view.id} onBack={() => setView(null)} onSignOut={onSignOut} />
+  if (view?.kind === 'contract') return <ContractDetail token={token} ticker={view.id} onBack={() => setView(null)} onSignOut={onSignOut} />
+  const d = state.q === q ? state.data : null
+  const none = d && ['users', 'contracts', 'events', 'orders', 'fills', 'api_keys'].every((k) => d[k].length === 0)
+  return (
+    <>
+      <h1 className="adm-h1">Search: {q}</h1>
+      {state.error && <p className="adm-error" role="alert">{state.error}</p>}
+      {!d && !state.error && <p className="adm-muted">Searching…</p>}
+      {none && <p className="adm-muted">Nothing found. Orders and fills need the exact id.</p>}
+      {d && <>
+        <Group title="Users" rows={d.users}>{(u) => <tr key={u.user_id} onClick={() => setView({ kind: 'user', id: u.user_id })}><td>{u.user_id}</td><td>{u.email}</td></tr>}</Group>
+        <Group title="Contracts" rows={d.contracts}>{(c) => <tr key={c.ticker} onClick={() => setView({ kind: 'contract', id: c.ticker })}><td>{c.ticker}</td><td>{c.question}</td><td>{c.kind}</td><td>{c.state}</td></tr>}</Group>
+        <Group title="Events" rows={d.events}>{(e) => <tr key={e.event_ticker}><td>{e.event_ticker}</td><td>{e.title}</td><td>{e.series_ticker}</td></tr>}</Group>
+        <Group title="Orders" rows={d.orders}>{(o) => <tr key={o.order_id} onClick={() => setView({ kind: 'order', id: o.order_id })}><td>{o.order_id}</td><td>{o.user_id}</td><td>{o.ticker}</td><td>{o.status}</td></tr>}</Group>
+        <Group title="Fills" rows={d.fills}>{(x) => <tr key={x.fill_id} onClick={() => setView({ kind: 'order', id: x.taker_order_id })}><td>{x.fill_id}</td><td>{x.ticker}</td><td>{num(x.count)} @ {x.price_ticks}</td><td className="adm-small adm-muted">opens taker order</td></tr>}</Group>
+        <Group title="API keys" rows={d.api_keys}>{(k) => <tr key={k.key_prefix} onClick={() => setView({ kind: 'user', id: k.user_id })}><td>{k.key_prefix}…</td><td>{k.name}</td><td>{k.user_id}</td><td>{k.revoked ? 'revoked' : 'active'}</td></tr>}</Group>
+      </>}
+      {view?.kind === 'order' && <OrderDetail token={token} orderId={view.id} onClose={() => setView(null)} />}
+    </>
+  )
+}
+
+const PAGES = [['overview', 'Overview'], ['analytics', 'Analytics'], ['contracts', 'Contracts'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['audit', 'Audit log'], ['health', 'System health']]
 
 
 function Feed({ token, onSignOut }) {
@@ -1090,6 +1168,8 @@ function Dashboard({ token, operator, onSignOut }) {
   const [internal, setInternal] = useState(false)
   const [page, setPage] = useState(() => { const h = window.location.hash.slice(1); return PAGES.some(([k]) => k === h) ? h : 'overview' })
   const go = (k) => { setPage(k); window.history.replaceState(null, "", `#${k}`) }
+  const [query, setQuery] = useState('')
+  const [searching, setSearching] = useState('')
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [twoFactorOpen, setTwoFactorOpen] = useState(false)
   const [twoFactorOn, setTwoFactorOn] = useState(!!operator?.totp_enabled)
@@ -1119,6 +1199,9 @@ function Dashboard({ token, operator, onSignOut }) {
       <header className="adm-bar">
         <Brand />
         <div className="adm-actions">
+          <form onSubmit={(e) => { e.preventDefault(); if (query.trim().length >= 2) setSearching(query.trim()) }}>
+            <input className="adm-search" placeholder="Search user, contract, order id…" value={query} onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setSearching('') }} />
+          </form>
           <span className="adm-who">{operator?.username} ({operator?.role})</span>
           <label className="adm-check">
             <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} /> Include bots and test accounts
@@ -1130,15 +1213,18 @@ function Dashboard({ token, operator, onSignOut }) {
       </header>
       <div className="adm-layout">
       <nav className="adm-side">
-        {PAGES.map(([k, label]) => <button key={k} className={k === page ? 'on' : ''} onClick={() => go(k)}>{label}</button>)}
+        {PAGES.map(([k, label]) => <button key={k} className={k === page && !searching ? 'on' : ''} onClick={() => { setSearching(''); setQuery(''); go(k) }}>{label}</button>)}
       </nav>
       <main className="adm-page">
+      {searching && <SearchResults token={token} q={searching} onSignOut={onSignOut} />}
+      {!searching && <>
       {page === 'analytics' && <Analytics token={token} onSignOut={onSignOut} />}
       {page === 'orders' && <Orders token={token} onSignOut={onSignOut} />}
       {page === 'ledger' && <Ledger token={token} onSignOut={onSignOut} />}
       {page === 'settlements' && <Settlements token={token} onSignOut={onSignOut} />}
       {page === 'contracts' && <Contracts token={token} onSignOut={onSignOut} />}
       {page === 'users' && <Users token={token} onSignOut={onSignOut} />}
+      {page === 'audit' && <Audit token={token} onSignOut={onSignOut} />}
       {page === 'health' && <Health token={token} onSignOut={onSignOut} />}
       {page === 'overview' && error && <p className="adm-error" role="alert">{error}</p>}
       {page === 'overview' && !data && !error && <p className="adm-muted">Loading…</p>}
@@ -1176,6 +1262,7 @@ function Dashboard({ token, operator, onSignOut }) {
           <p className="adm-muted adm-small adm-updated">Updated {new Date(data.generated_at).toLocaleTimeString()}; refreshes every {REFRESH_MS / 1000}s.</p>
         </>
       )}
+      </>}
       </main>
       </div>
       {twoFactorOpen && <TwoFactorDialog token={token} enabled={twoFactorOn} onChanged={setTwoFactorOn} onClose={() => setTwoFactorOpen(false)} />}

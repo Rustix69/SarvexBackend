@@ -10,6 +10,7 @@ pub mod health;
 pub mod ledger;
 pub mod orders;
 pub mod overview;
+pub mod search;
 pub mod settlements;
 pub mod snapshots;
 pub mod totp;
@@ -72,6 +73,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/v1/auth/password", post(auth::change_password))
         .route("/admin/v1/overview", get(overview::overview))
         .route("/admin/v1/audit", get(audit::list))
+        .route("/admin/v1/search", get(search::search))
         .route("/admin/v1/activity", get(analytics::activity))
         .route("/admin/v1/analytics/daily", get(analytics::daily))
         .route(
