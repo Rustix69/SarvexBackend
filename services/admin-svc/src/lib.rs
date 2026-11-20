@@ -3,6 +3,7 @@
 pub mod analytics;
 pub mod audit;
 pub mod auth;
+pub mod builder;
 pub mod config;
 pub mod contracts;
 pub mod error;
@@ -114,7 +115,9 @@ pub fn router(state: AppState) -> Router {
             get(ledger::transaction_detail),
         )
         .route("/admin/v1/ledger/holds", get(ledger::holds))
-        .route("/admin/v1/contracts", get(contracts::list))
+        .route("/admin/v1/contracts", get(contracts::list).post(builder::create))
+        .route("/admin/v1/contracts/validate", post(builder::validate))
+        .route("/admin/v1/listing/options", get(builder::options))
         .route("/admin/v1/contracts/{ticker}", get(contracts::detail))
         .route("/admin/v1/users", get(users::list))
         .route("/admin/v1/users/{user_id}", get(users::profile))

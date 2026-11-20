@@ -434,3 +434,10 @@ updated.
 - For production pushes, inspect git status, stage only intended files, commit
   with a focused message, push origin main, then run EC2 health and smoke checks.
 
+
+## Admin-panel contract listing (read before touching seeds)
+
+- The admin panel lists contracts through one builder (`services/admin-svc/src/builder.rs`). It never overwrites an existing ticker and never changes an event's `margin_model`.
+- Panel-created contracts must use their own series (for example `SX-AUTO-*`). The seed series `XLSX-STANDARD` and `XLSX-REGIONAL` are rewritten on every start, so the builder refuses them.
+- Stored shape matches the seeded rows: binaries trade 1-99, divider 100, `payout_ticks` 100, no multiplier; futures store `tick_value_micro = multiplier_micro_per_display_unit / divider` (no rounding allowed).
+- Every batch is recorded in `admin.listing_runs` and the audit log (`contract.create`).

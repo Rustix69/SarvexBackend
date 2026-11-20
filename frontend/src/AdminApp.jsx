@@ -1062,6 +1062,217 @@ function Analytics({ token, onSignOut }) {
   )
 }
 
+// Exact decimal scaling without floats: "4.25" x 100 = 425, or null when it would round.
+function scaled(text, factor) {
+  const t = String(text ?? '').trim()
+  if (!/^\d+(\.\d+)?$/.test(t)) return null
+  const [i, f = ''] = t.split('.')
+  const prod = BigInt(i + f) * BigInt(factor)
+  const den = 10n ** BigInt(f.length)
+  return prod % den === 0n ? Number(prod / den) : null
+}
+
+const BLANK_FORM = {
+  type: 'pair', eventMode: 'new', eventTicker: '', eventTitle: '', seriesMode: 'new', seriesTicker: '', seriesTitle: '', existingEvent: '', existingSeries: '',
+  decimals: '2', stem: '', question: '', comparator: 'above', inclusive: false, strikes: '',
+  closeAt: '', tz: 'utc', resolveAt: '', source: '', category: 'Economics', subcategory: '', region: 'Global', priority: 'P2', shortTitle: '', whyNow: '',
+  underlying: '', bandMin: '', bandMax: '', unitDivider: '100', usdPerUnit: '', maxOrder: '100000', posLimit: '250000', state: 'OPEN',
+}
+
+function toUtcIso(local, tz) {
+  if (!local) return ''
+  const d = tz === 'utc' ? new Date(`${local}:00Z`) : new Date(local)
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString()
+}
+
+// Turns the form into the API body, or says what is missing.
+function buildBody(f, options) {
+  const problems = []
+  const need = (v, what) => { if (!String(v ?? '').trim()) problems.push(`Fill in ${what}.`) }
+  const wantsBinary = f.type !== 'future'
+  const wantsFuture = f.type === 'future' || f.type === 'pair'
+  const closeAt = toUtcIso(f.closeAt, f.tz)
+  const resolveAt = toUtcIso(f.resolveAt || f.closeAt, f.tz)
+  if (!closeAt) problems.push('Pick the close time.')
+  need(f.stem, 'the ticker stem, for example USCPIYOY-26DEC'); need(f.source, 'the settlement source')
+  if (f.eventMode === 'new') { need(f.eventTicker, 'the event ticker'); need(f.eventTitle, 'the event title') } else need(f.existingEvent, 'the event')
+  if (f.seriesMode === 'new') { need(f.seriesTicker, 'the series ticker'); need(f.seriesTitle, 'the series title') } else need(f.existingSeries, 'the series')
+  const outcomeDivider = 10 ** Number(f.decimals)
+  const eventKey = f.eventMode === 'new' ? f.eventTicker.trim() : f.existingEvent
+  const existing = options?.events?.find((e) => e.event_ticker === f.existingEvent)
+  const seriesKey = f.eventMode === 'existing' && existing ? existing.series_ticker : f.seriesMode === 'new' ? f.seriesTicker.trim() : f.existingSeries
+  const common = {
+    event_ticker: eventKey, series_ticker: seriesKey, state: f.state, close_at: closeAt, expected_resolution_at: resolveAt,
+    settlement_source: f.source.trim(), max_order_size: Number(f.maxOrder), position_limit_per_user: Number(f.posLimit),
+    meta: { category: f.category, subcategory: f.subcategory.trim(), region: f.region.trim(), priority: f.priority.trim(), short_title: f.shortTitle.trim(), why_now: f.whyNow.trim(), pair_id: f.type === 'pair' ? f.stem.trim() : '' },
+  }
+  const contracts = []
+  if (wantsBinary) {
+    need(f.question, 'the question (use {strike} where the number goes)')
+    const strikes = f.strikes.split(',').map((x) => x.trim()).filter(Boolean)
+    if (strikes.length === 0) problems.push('Enter at least one strike, separated by commas.')
+    for (const k of strikes) {
+      if (scaled(k, outcomeDivider) === null) problems.push(`Strike ${k} needs more decimals than ${f.decimals} allow.`)
+      contracts.push({
+        ...common, ticker: `SX-${f.stem.trim()}-T${k}`, kind: 'BINARY', question: f.question.replace(/\{strike\}/g, k).trim(),
+        tick_size: 1, min_price_ticks: 1, max_price_ticks: 99, divider: 100, payout_ticks: 100,
+        payoff: { type: f.comparator, strike: k, inclusive: f.inclusive },
+        meta: { ...common.meta, encoding: { divider: 100, decimals: 2, suffix: '¢' } },
+      })
+    }
+  }
+  if (wantsFuture) {
+    need(f.underlying, 'what the future measures (underlying)')
+    const dv = Number(f.unitDivider)
+    const lo = scaled(f.bandMin, dv), hi = scaled(f.bandMax, dv), usd = scaled(f.usdPerUnit, 1_000_000)
+    if (lo === null || hi === null) problems.push('Enter the price band in display units, with no more decimals than the divider allows.')
+    if (usd === null) problems.push('Enter the US$ value of one display unit, for example 100.')
+    contracts.push({
+      ...common, ticker: `SXF-${f.stem.trim()}`, kind: 'SCALAR', underlying: f.underlying.trim(), tick_size: 1,
+      min_price_ticks: lo ?? 0, max_price_ticks: hi ?? 0, divider: dv, multiplier_micro_per_display_unit: usd ?? 0,
+      meta: { ...common.meta, encoding: { divider: dv, decimals: String(dv).length - 1 } },
+    })
+  }
+  const body = { contracts }
+  if (f.seriesMode === 'new' && f.eventMode === 'new') body.series = { series_ticker: f.seriesTicker.trim(), title: f.seriesTitle.trim() }
+  if (f.eventMode === 'new') body.event = { event_ticker: eventKey, series_ticker: seriesKey, title: f.eventTitle.trim(), expected_resolution_at: resolveAt, outcome_divider: outcomeDivider }
+  return { body, problems }
+}
+
+function L({ label, children }) {
+  return <label className="adm-field"><span>{label}</span>{children}</label>
+}
+
+function CreateContracts({ token, operator, onSignOut }) {
+  const [f, setF] = useState(BLANK_FORM)
+  const [options, setOptions] = useState(null)
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [anyway, setAnyway] = useState(false)
+  const [done, setDone] = useState(null)
+  const [json, setJson] = useState(false)
+  useEffect(() => {
+    api('/admin/v1/listing/options', { token }).then(setOptions).catch((err) => { if (err.status === 401) onSignOut() })
+  }, [token, onSignOut])
+  const set = (k) => (e) => { setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }); setResult(null); setDone(null); setAnyway(false) }
+  const canWrite = operator?.role === 'OWNER' || operator?.role === 'OPERATOR'
+  const { body, problems } = buildBody(f, options)
+  const post = async (path) => {
+    setBusy(true); setError('')
+    try { return await api(path, { method: 'POST', token, body: { ...body, accept_warnings: anyway } }) }
+    catch (err) { if (err.status === 401) onSignOut(); else setError(err.message); return null } finally { setBusy(false) }
+  }
+  const check = async () => { setDone(null); const r = await post('/admin/v1/contracts/validate'); if (r) setResult(r) }
+  const list = async () => { const r = await post('/admin/v1/contracts'); if (r) { setDone(r); setResult(null) } }
+  const events = options?.events || []
+  const series = options?.series || []
+  const hasErrors = result && result.errors.length > 0
+  const needsAck = result && result.warnings > 0
+  const toCreate = result ? result.reports.filter((r) => r.outcome === 'create').length : 0
+  return (
+    <>
+      <h1 className="adm-h1">Create contracts</h1>
+      {!canWrite && <p className="adm-error" role="alert">Your role is read-only, so you can look but not list.</p>}
+      <section className="adm-card">
+        <h2>1. What to list</h2>
+        <div className="adm-form">
+          <L label="Type"><select value={f.type} onChange={set('type')}>
+            <option value="binary">Yes/no contracts (one or a strike ladder)</option>
+            <option value="future">Future only</option>
+            <option value="pair">Yes/no contracts plus their future</option>
+          </select></L>
+          <L label="Starts as"><select value={f.state} onChange={set('state')}>
+            <option value="OPEN">Open: trading right away</option>
+            <option value="LISTED">Listed: visible, not tradable yet</option>
+            <option value="DRAFT">Draft: hidden</option>
+          </select></L>
+        </div>
+      </section>
+      <section className="adm-card">
+        <h2>2. Event and series</h2>
+        <div className="adm-form">
+          <L label="Event"><select value={f.eventMode} onChange={set('eventMode')}><option value="new">Create a new event</option><option value="existing">Use an existing event</option></select></L>
+          {f.eventMode === 'existing'
+            ? <L label="Existing event"><select value={f.existingEvent} onChange={set('existingEvent')}><option value="">Choose…</option>{events.map((e) => <option key={e.event_ticker} value={e.event_ticker}>{e.event_ticker} — {e.title}</option>)}</select></L>
+            : <>
+              <L label="Event ticker"><input value={f.eventTicker} onChange={set('eventTicker')} placeholder="XEV-AUTO-CPI-26DEC" /></L>
+              <L label="Event title"><input value={f.eventTitle} onChange={set('eventTitle')} placeholder="US CPI, December 2026" /></L>
+              <L label="Strike decimals"><select value={f.decimals} onChange={set('decimals')}>{[0, 1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}</select></L>
+              <L label="Series"><select value={f.seriesMode} onChange={set('seriesMode')}><option value="new">Create a new series</option><option value="existing">Use an existing series</option></select></L>
+              {f.seriesMode === 'existing'
+                ? <L label="Existing series"><select value={f.existingSeries} onChange={set('existingSeries')}><option value="">Choose…</option>{series.filter((s) => !(options?.reserved_series || []).includes(s.series_ticker)).map((s) => <option key={s.series_ticker} value={s.series_ticker}>{s.series_ticker} — {s.title}</option>)}</select></L>
+                : <><L label="Series ticker"><input value={f.seriesTicker} onChange={set('seriesTicker')} placeholder="SX-AUTO-CPI" /></L><L label="Series title"><input value={f.seriesTitle} onChange={set('seriesTitle')} placeholder="Automated CPI markets" /></L></>}
+            </>}
+        </div>
+        <p className="adm-muted adm-small">The seed series XLSX-STANDARD and XLSX-REGIONAL are rewritten on every deploy, so they are not offered.</p>
+      </section>
+      <section className="adm-card">
+        <h2>3. Terms</h2>
+        <div className="adm-form">
+          <L label="Ticker stem"><input value={f.stem} onChange={set('stem')} placeholder="USCPIYOY-26DEC" /></L>
+          <L label="Closes at"><input type="datetime-local" value={f.closeAt} onChange={set('closeAt')} /></L>
+          <L label="Time zone of that"><select value={f.tz} onChange={set('tz')}><option value="utc">UTC</option><option value="local">My browser time</option></select></L>
+          <L label="Result known by (blank = same as close)"><input type="datetime-local" value={f.resolveAt} onChange={set('resolveAt')} /></L>
+          <L label="Settlement source"><input value={f.source} onChange={set('source')} placeholder="Who publishes the deciding number" /></L>
+          <L label="Category"><select value={f.category} onChange={set('category')}>{(options?.categories || [f.category]).map((c) => <option key={c}>{c}</option>)}</select></L>
+          <L label="Subcategory"><input value={f.subcategory} onChange={set('subcategory')} /></L>
+          <L label="Region"><input value={f.region} onChange={set('region')} /></L>
+          <L label="Priority"><input value={f.priority} onChange={set('priority')} /></L>
+          <L label="Short title"><input value={f.shortTitle} onChange={set('shortTitle')} /></L>
+        </div>
+        {f.type !== 'future' && <div className="adm-form">
+          <L label="Question (put {strike} where the number goes)"><input className="adm-wide-input" value={f.question} onChange={set('question')} placeholder="Will US CPI YoY be above {strike}% in December 2026?" /></L>
+          <L label="Wins when the result is"><select value={f.comparator} onChange={set('comparator')}><option value="above">above the strike</option><option value="below">below the strike</option></select></L>
+          <label className="adm-check"><input type="checkbox" checked={f.inclusive} onChange={set('inclusive')} /> includes the strike itself (“or equal”)</label>
+          <L label="Strikes, separated by commas"><input value={f.strikes} onChange={set('strikes')} placeholder="3.0, 3.2, 3.4" /></L>
+        </div>}
+        {f.type !== 'binary' && <div className="adm-form">
+          <L label="Future measures"><input value={f.underlying} onChange={set('underlying')} placeholder="US CPI YoY (%), December 2026" /></L>
+          <L label="Display units per whole number"><select value={f.unitDivider} onChange={set('unitDivider')}>{[1, 10, 100, 1000, 10000].map((n) => <option key={n}>{n}</option>)}</select></L>
+          <L label="Lowest price (display units)"><input value={f.bandMin} onChange={set('bandMin')} placeholder="0.01" /></L>
+          <L label="Highest price (display units)"><input value={f.bandMax} onChange={set('bandMax')} placeholder="10" /></L>
+          <L label="US$ per 1 display unit, per contract"><input value={f.usdPerUnit} onChange={set('usdPerUnit')} placeholder="100" /></L>
+        </div>}
+        {f.type !== 'binary' && f.usdPerUnit && f.unitDivider && scaled(f.usdPerUnit, 1_000_000) !== null && (
+          <p className="adm-muted adm-small">A move of 1.00 is worth US${(Number(f.usdPerUnit)).toLocaleString('en-US')} per contract; one tick (0.{'0'.repeat(Math.max(0, String(f.unitDivider).length - 2))}1) is US${(Number(f.usdPerUnit) / Number(f.unitDivider)).toLocaleString('en-US', { maximumFractionDigits: 6 })}.</p>
+        )}
+        <div className="adm-form">
+          <L label="Max order size"><input value={f.maxOrder} onChange={set('maxOrder')} /></L>
+          <L label="Position limit per user"><input value={f.posLimit} onChange={set('posLimit')} /></L>
+        </div>
+      </section>
+      <section className="adm-card">
+        <h2>4. Check and list</h2>
+        {problems.length > 0 && <ul className="adm-attn">{problems.slice(0, 6).map((p) => <li key={p} className="adm-sev-info">{p}</li>)}</ul>}
+        {error && <p className="adm-error" role="alert">{error}</p>}
+        <div className="adm-row">
+          <button disabled={busy || !canWrite || problems.length > 0} onClick={check}>{busy ? 'Working…' : 'Check these contracts'}</button>
+          {result && !hasErrors && toCreate > 0 && <>
+            {needsAck && <label className="adm-check"><input type="checkbox" checked={anyway} onChange={(e) => setAnyway(e.target.checked)} /> List anyway, I read the {result.warnings} warning(s)</label>}
+            <button disabled={busy || (needsAck && !anyway)} onClick={list}>List {toCreate} contract{toCreate === 1 ? '' : 's'}</button>
+          </>}
+        </div>
+        {result && (
+          <>
+            {result.batch_findings.map((x, i) => <p key={i} className={x.severity === 'error' ? 'adm-error' : 'adm-muted'}>{x.message}</p>)}
+            <table className="adm-table"><thead><tr><th>Ticker</th><th>Result</th><th>Notes</th></tr></thead><tbody>
+              {result.reports.map((r) => (
+                <tr key={r.ticker}><td>{r.ticker}</td>
+                  <td>{r.outcome === 'create' ? 'Will be listed' : r.outcome === 'skip' ? 'Already exists, skipped' : 'Has errors'}{r.tick_value_micro ? `, tick = ${usdc(r.tick_value_micro)}` : ''}</td>
+                  <td>{r.findings.map((x, i) => <div key={i} className={x.severity === 'error' ? 'adm-error' : 'adm-muted adm-small'}>{x.severity === 'error' ? '✕' : '!'} {x.message}</div>)}</td></tr>
+              ))}
+            </tbody></table>
+            <button className="adm-ghost" onClick={() => setJson(!json)}>{json ? 'Hide' : 'Show'} the request</button>
+            {json && <pre className="adm-pre">{JSON.stringify(body, null, 2)}</pre>}
+          </>
+        )}
+        {done && <p role="status">Listed {done.created.length}: {done.created.join(', ') || 'nothing new'}{done.skipped.length ? ` (${done.skipped.length} already existed)` : ''}. They are now in the Contracts page.</p>}
+      </section>
+    </>
+  )
+}
+
 function Audit({ token, onSignOut }) {
   const [f, setF] = useState({ operator: '', action: '', target_type: '', target_id: '', from: '', to: '' })
   const [cursor, setCursor] = useState({})
@@ -1140,7 +1351,7 @@ function SearchResults({ token, q, onSignOut }) {
   )
 }
 
-const PAGES = [['overview', 'Overview'], ['analytics', 'Analytics'], ['contracts', 'Contracts'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['audit', 'Audit log'], ['health', 'System health']]
+const PAGES = [['overview', 'Overview'], ['analytics', 'Analytics'], ['contracts', 'Contracts'], ['create', 'Create contracts'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['audit', 'Audit log'], ['health', 'System health']]
 
 
 function Feed({ token, onSignOut }) {
@@ -1224,6 +1435,7 @@ function Dashboard({ token, operator, onSignOut }) {
       {page === 'settlements' && <Settlements token={token} onSignOut={onSignOut} />}
       {page === 'contracts' && <Contracts token={token} onSignOut={onSignOut} />}
       {page === 'users' && <Users token={token} onSignOut={onSignOut} />}
+      {page === 'create' && <CreateContracts token={token} operator={operator} onSignOut={onSignOut} />}
       {page === 'audit' && <Audit token={token} onSignOut={onSignOut} />}
       {page === 'health' && <Health token={token} onSignOut={onSignOut} />}
       {page === 'overview' && error && <p className="adm-error" role="alert">{error}</p>}
