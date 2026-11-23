@@ -37,6 +37,7 @@ import { BINARY_CSS } from './vendor/binary-cards/binary-core'
 import { CARD_CSS } from './vendor/futures-cards/cards-core'
 import TradingApiPage from './TradingApiPage'
 import CliPage from './CliPage'
+import LearnPage from './LearnPage'
 import { outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
 import './App.css'
 import { track } from './lib/telemetry'
@@ -115,6 +116,7 @@ function viewFromPath(pathname) {
   if (pathname === '/websocket-playground') return 'websocket-playground'
   if (pathname === '/cli') return 'cli'
   if (pathname === '/requests') return 'requests'
+  if (pathname === '/learn' || pathname.startsWith('/learn/')) return 'learn'
   return 'markets' // /discover and anything unknown
 }
 
@@ -129,11 +131,13 @@ function pathForView(view) {
   if (view === 'cli') return '/cli'
   if (view === 'trade') return '/terminal'
   if (view === 'requests') return '/requests'
+  if (view === 'learn') return '/learn'
   return '/discover'
 }
 
 function pushViewPath(view) {
   const nextPath = pathForView(view)
+  if (view === 'learn' && window.location.pathname.startsWith('/learn')) return
   if (window.location.pathname !== nextPath) {
     window.history.pushState({}, '', nextPath)
   }
@@ -932,6 +936,8 @@ function App() {
         <TradingApiPage key="trading-api" baseUrl={API_BASE} token={token} />
       ) : activeView === 'cli' ? (
         <CliPage key="cli" />
+      ) : activeView === 'learn' ? (
+        <LearnPage onStartTrading={handleMarketsNav} />
       ) : activeView === 'websocket-playground' ? (
         <TradingApiPage key="websocket-playground" baseUrl={API_BASE} token={token} initialItemId="ws-playground" />
       ) : activeView === 'trade' && selectedMarket && selectedIsFuture ? (
@@ -1130,6 +1136,7 @@ function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMar
           <button className={activeView === 'portfolio' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('portfolio')}>Portfolio</button>
           <button className={activeView === 'margin' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('margin')}>Margin</button>
           <button className={activeView === 'requests' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('requests')}>Requests</button>
+          <button className={activeView === 'learn' ? 'nav-link active' : 'nav-link'} type="button" onClick={() => onNavigateView('learn')}>Education</button>
           <DocsMenu activeView={activeView} onNavigateView={onNavigateView} />
         </nav>
       </div>
