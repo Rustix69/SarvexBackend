@@ -16,3 +16,8 @@ services/.env
 *.pem
 AWS/
 test/
+
+# Python caches and build artifacts
+__pycache__/
+*.pyc
+cli/sarvaex-cli.zip
