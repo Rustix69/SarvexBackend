@@ -1391,7 +1391,7 @@ async fn list_market_fills(
 ) -> Response {
     let mut client = state.orders;
     match rpc(client.list_fills(ListFillsRequest { ticker, from_global_seq: query.from_global_seq.unwrap_or(0), to_global_seq: query.to_global_seq.unwrap_or(0), limit: query.limit.unwrap_or(100).clamp(1,500), cursor: query.cursor.unwrap_or_default(), user_id: String::new(), order_id: String::new(), from_time: None, to_time: None })).await {
-        Ok(response) => Json(json!({"fills":response.fills.iter().map(fill_record_json).collect::<Vec<_>>(),"next_cursor":response.next_cursor})).into_response(),
+        Ok(response) => Json(json!({"fills":response.fills.iter().map(public_fill_json).collect::<Vec<_>>(),"next_cursor":response.next_cursor})).into_response(),
         Err(error) => grpc_error(error),
     }
 }
@@ -3214,15 +3214,28 @@ fn rfq_quote_json(quote: &RfqQuote) -> Value {
 fn fill_json(fill: &Fill) -> Value {
     json!({"fill_id":fill.fill_id,"order_id":fill.order_id,"ticker":fill.ticker,"price_ticks":fill.price_ticks,"count":fill.count,"aggressor_side":enum_name(Side::try_from(fill.aggressor_side).ok()),"fee_micro_usdc":fill.fee_micro_usdc,"ts":timestamp_json(fill.ts.as_ref()),"seq":fill.seq})
 }
-fn fill_record_json(fill: &sarvex_contracts::sarvex::v1::FillRecord) -> Value {
+/// A fill as public market data (`GET /v1/markets/{ticker}/fills`). Anonymised: no user ids,
+/// no order ids, no hold ids and no per-party fees, so a trade cannot be linked to an account or
+/// to an order. Same fields as the `market_trade` WebSocket frame, plus each party's side and
+/// action. Account-level detail stays on the authenticated `/v1/account/fills`.
+fn public_fill_json(fill: &sarvex_contracts::sarvex::v1::FillRecord) -> Value {
     let (yes_price, no_price) = outcome_prices_json(fill.maker_side, fill.taker_side, fill.price_ticks);
-    let mut value = fill_record_core_json(fill);
-    value["yes_price_ticks"] = yes_price;
-    value["no_price_ticks"] = no_price;
-    value
-}
-fn fill_record_core_json(fill: &sarvex_contracts::sarvex::v1::FillRecord) -> Value {
-    json!({"fill_id":fill.fill_id,"ticker":fill.ticker,"global_seq":fill.global_seq,"contract_seq":fill.contract_seq,"maker_order_id":fill.maker_order_id,"taker_order_id":fill.taker_order_id,"maker_user_id":fill.maker_user_id,"taker_user_id":fill.taker_user_id,"maker_side":enum_name(Side::try_from(fill.maker_side).ok()),"maker_action":enum_name(Action::try_from(fill.maker_action).ok()),"taker_side":enum_name(Side::try_from(fill.taker_side).ok()),"taker_action":enum_name(Action::try_from(fill.taker_action).ok()),"price_ticks":fill.price_ticks,"count":fill.count,"aggressor_side":enum_name(Side::try_from(fill.aggressor_side).ok()),"maker_fee_micro_usdc":fill.maker_fee_micro_usdc,"taker_fee_micro_usdc":fill.taker_fee_micro_usdc,"ts":timestamp_json(fill.ts.as_ref())})
+    json!({
+        "fill_id": fill.fill_id,
+        "ticker": fill.ticker,
+        "global_seq": fill.global_seq,
+        "contract_seq": fill.contract_seq,
+        "maker_side": enum_name(Side::try_from(fill.maker_side).ok()),
+        "maker_action": enum_name(Action::try_from(fill.maker_action).ok()),
+        "taker_side": enum_name(Side::try_from(fill.taker_side).ok()),
+        "taker_action": enum_name(Action::try_from(fill.taker_action).ok()),
+        "price_ticks": fill.price_ticks,
+        "yes_price_ticks": yes_price,
+        "no_price_ticks": no_price,
+        "count": fill.count,
+        "aggressor_side": enum_name(Side::try_from(fill.aggressor_side).ok()),
+        "ts": timestamp_json(fill.ts.as_ref()),
+    })
 }
 fn private_fill_record_json(
     fill: &sarvex_contracts::sarvex::v1::FillRecord,
@@ -3506,6 +3519,46 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn public_fills_are_anonymised() {
+        let fill = sarvex_contracts::sarvex::v1::FillRecord {
+            fill_id: "fill-1".into(),
+            ticker: "SX-A".into(),
+            global_seq: 8201,
+            contract_seq: 421,
+            maker_order_id: "ord-maker".into(),
+            taker_order_id: "ord-taker".into(),
+            maker_user_id: "alice".into(),
+            taker_user_id: "bob".into(),
+            maker_hold_id: "hold-maker".into(),
+            taker_hold_id: "hold-taker".into(),
+            maker_side: Side::Yes as i32,
+            maker_action: Action::Buy as i32,
+            taker_side: Side::Yes as i32,
+            taker_action: Action::Sell as i32,
+            price_ticks: 51,
+            count: 10,
+            aggressor_side: Side::Yes as i32,
+            maker_fee_micro_usdc: 7,
+            taker_fee_micro_usdc: 9,
+            ..Default::default()
+        };
+        let value = public_fill_json(&fill);
+        let text = value.to_string();
+        for secret in ["alice", "bob", "ord-maker", "ord-taker", "hold-maker", "hold-taker"] {
+            assert!(!text.contains(secret), "public fill leaks {secret}: {text}");
+        }
+        for field in ["maker_order_id", "taker_order_id", "maker_user_id", "taker_user_id", "maker_hold_id", "taker_hold_id", "maker_fee_micro_usdc", "taker_fee_micro_usdc"] {
+            assert!(value.get(field).is_none(), "public fill has {field}");
+        }
+        assert_eq!(value["fill_id"], "fill-1");
+        assert_eq!(value["price_ticks"], 51);
+        assert_eq!(value["count"], 10);
+        assert_eq!(value["taker_action"], "SELL", "the website's trade tape reads taker_action");
+        assert_eq!(value["yes_price_ticks"], 51);
+        assert_eq!(value["no_price_ticks"], 49);
+    }
     use axum::http::HeaderValue;
 
     fn level(price: i64, qty: i64) -> sarvex_contracts::sarvex::v1::PriceLevel {

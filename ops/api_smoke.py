@@ -148,6 +148,11 @@ for name, path in [("account fees", "/v1/account/fees"), ("activity feed", "/v1/
     code, js = call("GET", path, token=token)
     check(name, code == 200, js if code != 200 else "")
 
+# --- public market data must stay anonymous (no user ids, order ids, hold ids or fees)
+code, js = call("GET", f"/v1/markets/{args.ticker}/fills?limit=20")
+leaks = [k for k in ("_user_id", "_order_id", "_hold_id", "_fee_") if k in json.dumps(js)]
+check("public fills are anonymous", code == 200 and not leaks, leaks or (code, js))
+
 # --- API key with limits: gateway refuses the second order
 code, js = call("POST", "/v1/account/api-keys",
                 {"name": f"smoke-{RUN}", "scopes": ["markets:read", "account:read", "orders:read", "trading:write"],

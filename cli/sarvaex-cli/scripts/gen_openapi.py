@@ -117,8 +117,9 @@ schemas = {
     },
     "PublicFill": {
         "type": "object",
+        "description": "Public, anonymised trade: no user ids, order ids or fees.",
         "properties": {k: {"type": "string"} for k in ["fill_id", "ticker", "maker_side", "maker_action", "taker_side", "taker_action"]}
-        | {k: {"type": "integer"} for k in ["global_seq", "contract_seq", "price_ticks", "count", "maker_fee_micro_usdc", "taker_fee_micro_usdc"]}
+        | {k: {"type": "integer"} for k in ["global_seq", "contract_seq", "price_ticks", "count", "yes_price_ticks", "no_price_ticks"]}
         | {"aggressor_side": {}, "ts": {"type": "string", "format": "date-time"}},
     },
     "OpenInterest": {"type": "object", "properties": {"ticker": {"type": "string"}, "total_open_long": {"type": "integer"}, "total_open_short": {"type": "integer"}, "as_of_global_seq": {"type": "integer"}, "as_of": {"type": "string", "format": "date-time"}}},

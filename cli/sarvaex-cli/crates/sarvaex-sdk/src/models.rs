@@ -539,6 +539,8 @@ impl OrderBook {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
+/// A trade from public market data. Anonymised by the exchange: no user ids, order ids or fees.
+/// Your own fills, with order ids and fees, come from `Client::account_fills`.
 pub struct PublicFill {
     pub fill_id: String,
     pub ticker: String,
@@ -551,8 +553,6 @@ pub struct PublicFill {
     pub price_ticks: i64,
     pub count: i64,
     pub aggressor_side: Value,
-    pub maker_fee_micro_usdc: i64,
-    pub taker_fee_micro_usdc: i64,
     /// Binary contracts: the trade price as a YES and as a NO price (they add up to 100).
     pub yes_price_ticks: Option<i64>,
     pub no_price_ticks: Option<i64>,

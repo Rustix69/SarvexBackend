@@ -2884,6 +2884,7 @@ components:
             $ref: '#/components/schemas/BookLevel'
     PublicFill:
       type: object
+      description: 'Public, anonymised trade: no user ids, order ids or fees.'
       properties:
         fill_id:
           type: string
@@ -2905,9 +2906,9 @@ components:
           type: integer
         count:
           type: integer
-        maker_fee_micro_usdc:
+        yes_price_ticks:
           type: integer
-        taker_fee_micro_usdc:
+        no_price_ticks:
           type: integer
         aggressor_side: {}
         ts:

@@ -470,21 +470,15 @@ Response `200`:
       "ticker": "SX-FEDDEC-26OCT-H25",
       "global_seq": 8201,
       "contract_seq": 421,
-      "maker_order_id": "ord-maker",
-      "taker_order_id": "ord-taker",
-      "maker_user_id": "user-maker",
-      "taker_user_id": "user-taker",
-      "maker_hold_id": "hold-maker",
-      "taker_hold_id": "hold-taker",
       "maker_side": "YES",
       "maker_action": "BUY",
       "taker_side": "NO",
       "taker_action": "BUY",
       "price_ticks": 51,
+      "yes_price_ticks": 51,
+      "no_price_ticks": 49,
       "count": 10,
       "aggressor_side": "NO",
-      "maker_fee_micro_usdc": 0,
-      "taker_fee_micro_usdc": 0,
       "ts": "2026-09-25T09:10:00Z"
     }
   ],
@@ -492,9 +486,11 @@ Response `200`:
 }
 ```
 
-This endpoint is public market data. A client should not use it as a private
-order-status feed; use the authenticated order endpoints or private WebSocket
-channel for user-specific execution updates.
+This endpoint is public, anonymised market data: it never contains user ids,
+order ids, hold ids or fees, so a trade cannot be linked to an account or an
+order. (Before 16 Nov 2026 it returned those fields; they were removed.) For
+your own fills with order ids and fees use `GET /v1/account/fills`; for live
+updates use the authenticated `orders` or `private` WebSocket channels.
 
 ### Get open interest
 

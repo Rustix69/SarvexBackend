@@ -498,7 +498,26 @@ async fn market_fills(State(gw): State<MockGateway>, Path(ticker): Path<String>)
         .fills
         .iter()
         .filter(|f| f["ticker"] == ticker)
-        .cloned()
+        .map(|f| {
+            // Public market data is anonymised, as on the real gateway.
+            let mut f = f.clone();
+            if let Some(obj) = f.as_object_mut() {
+                for key in [
+                    "order_id",
+                    "user_id",
+                    "maker_order_id",
+                    "taker_order_id",
+                    "maker_user_id",
+                    "taker_user_id",
+                    "fee_micro_usdc",
+                    "maker_fee_micro_usdc",
+                    "taker_fee_micro_usdc",
+                ] {
+                    obj.remove(key);
+                }
+            }
+            f
+        })
         .collect();
     Json(json!({"fills": fills, "next_cursor": ""})).into_response()
 }
