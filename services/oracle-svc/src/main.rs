@@ -196,11 +196,18 @@ impl Oracle for OracleService {
         &self,
         request: Request<GetResolutionRequest>,
     ) -> Result<Response<Resolution>, Status> {
-        Ok(Response::new(
-            self.load_resolution(&request.into_inner().event_ticker)
-                .await
-                .map_err(internal)?,
-        ))
+        let event = request.into_inner().event_ticker;
+        // No row yet means nothing has been proposed: a normal state, reported as NotFound so the
+        // gateway can answer "PENDING" (or 404 for an unknown event), not as an internal error.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM oracle.resolutions WHERE event_ticker = $1)")
+            .bind(&event)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(internal)?;
+        if !exists {
+            return Err(Status::not_found("resolution not found"));
+        }
+        Ok(Response::new(self.load_resolution(&event).await.map_err(internal)?))
     }
 
     async fn admin_force_resolution(

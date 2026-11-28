@@ -153,6 +153,15 @@ code, js = call("GET", f"/v1/markets/{args.ticker}/fills?limit=20")
 leaks = [k for k in ("_user_id", "_order_id", "_hold_id", "_fee_") if k in json.dumps(js)]
 check("public fills are anonymous", code == 200 and not leaks, leaks or (code, js))
 
+# --- resolution of an open event is PENDING (not a 5xx); an unknown event is 404
+_, mk = call("GET", "/v1/markets?state=OPEN&limit=1")
+ev = ((mk.get("markets") or mk.get("contracts") or [{}])[0] or {}).get("event_ticker")
+if ev:
+    code, js = call("GET", f"/v1/events/{ev}/resolution")
+    check("open event resolution -> 200 PENDING", code == 200 and js.get("status") in ("PENDING", "PROPOSED", "FINALIZED"), (code, js))
+code, js = call("GET", "/v1/events/NO-SUCH-EVENT/resolution")
+check("unknown event resolution -> 404", code == 404, (code, js))
+
 # --- API key with limits: gateway refuses the second order
 code, js = call("POST", "/v1/account/api-keys",
                 {"name": f"smoke-{RUN}", "scopes": ["markets:read", "account:read", "orders:read", "trading:write"],

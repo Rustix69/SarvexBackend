@@ -279,7 +279,7 @@ All query parameters are optional:
 |---|---|---|
 | `state` | string | `DRAFT`, `LISTED`, `OPEN`, `HALTED`, `CLOSED`, `RESOLVING`, `SETTLED`, or `CANCELLED` |
 | `series_ticker` | string | Restrict to one series |
-| `kind` | string | `BINARY`, `FUTURES`, or `SCALAR` |
+| `kind` | string | `BINARY`, `FUTURES` (or `SCALAR`), or the numbers `1` / `2` used in responses |
 | `event_ticker` | string | Restrict to one event |
 | `underlying` | string | Case-insensitive underlying search |
 | `category` | string | Settlement-rule category |
@@ -326,7 +326,11 @@ Response `200`:
 }
 ```
 
-`kind` and `state` are currently returned as protobuf enum integers:
+`kind` and `state` are returned as protobuf enum integers, and since 27 Nov 2026
+also as names in `kind_name` (`BINARY`, `FUTURES`) and `state_name` (`OPEN`,
+`CLOSED`, …). The `kind` and `state` filters accept either form; an
+unrecognised `state` is now `400 INVALID_ARGUMENT` (it used to be ignored,
+returning every state).
 
 | `kind` | Meaning |
 |---:|---|
@@ -393,7 +397,23 @@ GET /v1/markets/{ticker}/settlement
 ```
 
 The resolution response includes its status, numeric or categorical outcome,
-attestations, sources, and proposal/finalization timestamps. The settlement
+attestations, sources, and proposal/finalization timestamps.
+
+An event that nothing has been proposed for yet (the normal state of an open
+event) returns `200` with `status: "PENDING"`:
+
+```json
+{ "event_ticker": "XEV-STD-ECO-01", "status": "PENDING", "outcome": null,
+  "numeric_value": null, "categorical_value": null, "attestations": [],
+  "proposed_at": null, "finalized_at": null }
+```
+
+An unknown event returns `404 NOT_FOUND`. `status` is `PENDING`, `PROPOSED`,
+`DISPUTED` or `FINALIZED`. `outcome` is the final result and is set only when
+`FINALIZED`: the categorical value when there is one, otherwise the numeric
+value. A proposed value is visible earlier in `numeric_value` /
+`categorical_value`. (Before 27 Nov 2026 an event without a resolution returned
+`502 INTERNAL "resolution not found"`.) The settlement
 response is available after settlement completes and includes the payout per
 contract, total payout, and number of positions settled. These are read-only
 endpoints; resolution proposal, finalization, and settlement execution remain

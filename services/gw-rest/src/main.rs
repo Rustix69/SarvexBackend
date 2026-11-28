@@ -1245,9 +1245,19 @@ async fn list_markets(State(state): State<AppState>, Query(query): Query<MarketQ
             }
         },
     };
+    // An unrecognised state used to be ignored silently (returning every state); it is an error now.
+    let state_filter = match query.state.as_deref() {
+        None => 0,
+        Some(value) => match state_value(value) {
+            Some(value) => value,
+            None => {
+                return error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "invalid state (use a name such as OPEN, or its number)")
+            }
+        },
+    };
     let mut client = state.refdata;
     match rpc(client.list_contracts(ListContractsRequest {
-        state: query.state.as_deref().and_then(state_value).unwrap_or(0),
+        state: state_filter,
         series_ticker: query.series_ticker.unwrap_or_default(),
         kind,
         event_ticker: query.event_ticker.unwrap_or_default(),
@@ -1335,10 +1345,43 @@ async fn get_resolution(
     Path(event_ticker): Path<String>,
 ) -> Response {
     let mut client = state.oracle;
-    match rpc(client.get_resolution(GetResolutionRequest { event_ticker })).await {
+    match rpc(client.get_resolution(GetResolutionRequest { event_ticker: event_ticker.clone() })).await {
         Ok(resolution) => Json(resolution_json(&resolution)).into_response(),
+        Err(error) if resolution_missing(&error) => {
+            // Nothing proposed yet. That is the normal state of an open event: answer PENDING if the
+            // event exists, 404 if it does not.
+            let mut refdata = state.refdata;
+            match rpc(refdata.get_event(sarvex_contracts::sarvex::v1::GetEventRequest { event_ticker: event_ticker.clone() })).await {
+                Ok(_) => Json(pending_resolution_json(&event_ticker)).into_response(),
+                Err(error) if error.code() == Code::NotFound => {
+                    error_response(StatusCode::NOT_FOUND, "NOT_FOUND", "event not found")
+                }
+                Err(error) => grpc_error(error),
+            }
+        }
         Err(error) => grpc_error(error),
     }
+}
+
+/// The oracle has no resolution row for the event. Older oracle builds reported this as an
+/// internal error with the same message; both are accepted so the deploy order does not matter.
+fn resolution_missing(error: &tonic::Status) -> bool {
+    error.code() == Code::NotFound
+        || (error.code() == Code::Internal && error.message().contains("resolution not found"))
+}
+
+/// Resolution of an event nothing has been proposed for yet. Same keys as a real resolution.
+fn pending_resolution_json(event_ticker: &str) -> Value {
+    json!({
+        "event_ticker": event_ticker,
+        "status": "PENDING",
+        "outcome": null,
+        "numeric_value": null,
+        "categorical_value": null,
+        "attestations": [],
+        "proposed_at": null,
+        "finalized_at": null,
+    })
 }
 
 async fn get_settlement(State(state): State<AppState>, Path(ticker): Path<String>) -> Response {
@@ -3070,6 +3113,10 @@ fn stp_value(value: &str) -> i32 {
     }
 }
 fn state_value(value: &str) -> Option<i32> {
+    // The numbers the responses use are accepted as well as the names.
+    if let Ok(number) = value.trim().parse::<i32>() {
+        return ContractState::try_from(number).ok().filter(|state| *state != ContractState::Unspecified).map(|state| state as i32);
+    }
     match value.trim().to_ascii_uppercase().as_str() {
         "DRAFT" => Some(ContractState::Draft as i32),
         "LISTED" => Some(ContractState::Listed as i32),
@@ -3082,8 +3129,18 @@ fn state_value(value: &str) -> Option<i32> {
         _ => None,
     }
 }
+/// Names used in `kind_name` (the filter also accepts SCALAR, FUTURE and the numbers 1 / 2).
+fn kind_name(kind: i32) -> &'static str {
+    match ContractKind::try_from(kind) {
+        Ok(ContractKind::Binary) => "BINARY",
+        Ok(ContractKind::Scalar) => "FUTURES",
+        _ => "UNSPECIFIED",
+    }
+}
 fn kind_value(value: &str) -> Option<i32> {
-    match value.to_ascii_uppercase().as_str() {
+    match value.trim().to_ascii_uppercase().as_str() {
+        "1" => Some(ContractKind::Binary as i32),
+        "2" => Some(ContractKind::Scalar as i32),
         "BINARY" => Some(ContractKind::Binary as i32),
         "FUTURE" | "FUTURES" | "SCALAR" => Some(ContractKind::Scalar as i32),
         _ => None,
@@ -3124,7 +3181,7 @@ fn query_timestamp(value: Option<&str>, field: &str) -> Result<Option<Timestamp>
 }
 
 fn contract_json(contract: &Contract) -> Value {
-    json!({"ticker":contract.ticker,"event_ticker":contract.event_ticker,"series_ticker":contract.series_ticker,"kind":contract.kind,"question":contract.question,"underlying":contract.underlying,"tick_size":contract.tick_size,"min_price_ticks":contract.min_price_ticks,"max_price_ticks":contract.max_price_ticks,"lower_bound_ticks":contract.lower_bound_ticks,"upper_bound_ticks":contract.upper_bound_ticks,"multiplier_micro_usdc":contract.multiplier_micro_usdc,"divider":contract.divider,"multiplier_micro_per_display_unit":contract.multiplier_micro_per_display_unit,"tick_value_micro":contract.tick_value_micro,"max_order_size":contract.max_order_size,"position_limit_per_user":contract.position_limit_per_user,"state":contract.state,"listed_at":timestamp_json(contract.listed_at.as_ref()),"open_at":timestamp_json(contract.open_at.as_ref()),"close_at":timestamp_json(contract.close_at.as_ref()),"expected_resolution_at":timestamp_json(contract.expected_resolution_at.as_ref()),"settlement_source":contract.settlement_source,"oracle_policy":contract.oracle_policy,"settlement_rule":contract.settlement_rule.as_ref().map(struct_json),"close_global_seq":contract.close_global_seq,"payoff_rule":contract.payoff_rule.as_ref().map(struct_json),"payout_ticks":contract.payout_ticks})
+    json!({"ticker":contract.ticker,"event_ticker":contract.event_ticker,"series_ticker":contract.series_ticker,"kind":contract.kind,"kind_name":kind_name(contract.kind),"state_name":enum_name(ContractState::try_from(contract.state).ok()),"question":contract.question,"underlying":contract.underlying,"tick_size":contract.tick_size,"min_price_ticks":contract.min_price_ticks,"max_price_ticks":contract.max_price_ticks,"lower_bound_ticks":contract.lower_bound_ticks,"upper_bound_ticks":contract.upper_bound_ticks,"multiplier_micro_usdc":contract.multiplier_micro_usdc,"divider":contract.divider,"multiplier_micro_per_display_unit":contract.multiplier_micro_per_display_unit,"tick_value_micro":contract.tick_value_micro,"max_order_size":contract.max_order_size,"position_limit_per_user":contract.position_limit_per_user,"state":contract.state,"listed_at":timestamp_json(contract.listed_at.as_ref()),"open_at":timestamp_json(contract.open_at.as_ref()),"close_at":timestamp_json(contract.close_at.as_ref()),"expected_resolution_at":timestamp_json(contract.expected_resolution_at.as_ref()),"settlement_source":contract.settlement_source,"oracle_policy":contract.oracle_policy,"settlement_rule":contract.settlement_rule.as_ref().map(struct_json),"close_global_seq":contract.close_global_seq,"payoff_rule":contract.payoff_rule.as_ref().map(struct_json),"payout_ticks":contract.payout_ticks})
 }
 fn series_json(series: &Series) -> Value {
     json!({
@@ -3153,8 +3210,20 @@ fn event_json(event: &Event) -> Value {
     })
 }
 fn resolution_json(resolution: &Resolution) -> Value {
+    let finalized = resolution.status == sarvex_contracts::sarvex::v1::ResolutionStatus::Finalized as i32;
+    // `outcome` is the final result, set only once the resolution is FINALIZED: the categorical
+    // value when there is one, otherwise the numeric value. Before that it is null; a proposed
+    // value is visible in numeric_value / categorical_value.
+    let outcome = if !finalized {
+        Value::Null
+    } else if !resolution.categorical_value.is_empty() {
+        json!(resolution.categorical_value)
+    } else {
+        json!(resolution.numeric_value)
+    };
     json!({
         "event_ticker": resolution.event_ticker,
+        "outcome": outcome,
         "numeric_value": resolution.numeric_value,
         "categorical_value": resolution.categorical_value,
         "status": enum_name(sarvex_contracts::sarvex::v1::ResolutionStatus::try_from(resolution.status).ok()),
@@ -3519,6 +3588,52 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn pending_resolution_has_the_documented_shape() {
+        let value = pending_resolution_json("XEV-STD-ECO-01");
+        assert_eq!(value["status"], "PENDING");
+        assert!(value["outcome"].is_null());
+        assert_eq!(value["attestations"], json!([]));
+        assert!(resolution_missing(&tonic::Status::not_found("resolution not found")));
+        assert!(resolution_missing(&tonic::Status::internal("resolution not found")), "older oracle builds");
+        assert!(!resolution_missing(&tonic::Status::internal("database down")));
+        assert!(!resolution_missing(&tonic::Status::unavailable("oracle restarting")));
+    }
+
+    #[test]
+    fn outcome_is_set_only_when_finalized() {
+        use sarvex_contracts::sarvex::v1::ResolutionStatus;
+        let proposed = Resolution { event_ticker: "E".into(), categorical_value: "YES".into(), status: ResolutionStatus::Proposed as i32, ..Default::default() };
+        assert!(resolution_json(&proposed)["outcome"].is_null());
+        assert_eq!(resolution_json(&proposed)["categorical_value"], "YES", "the proposed value stays visible");
+        let finalized = Resolution { status: ResolutionStatus::Finalized as i32, ..proposed.clone() };
+        assert_eq!(resolution_json(&finalized)["outcome"], "YES");
+        let numeric = Resolution { event_ticker: "E".into(), numeric_value: 425, status: ResolutionStatus::Finalized as i32, ..Default::default() };
+        assert_eq!(resolution_json(&numeric)["outcome"], 425);
+    }
+
+    #[test]
+    fn market_filters_accept_names_and_numbers() {
+        assert_eq!(kind_value("binary"), Some(1));
+        assert_eq!(kind_value("1"), Some(1));
+        assert_eq!(kind_value("FUTURES"), Some(2));
+        assert_eq!(kind_value("scalar"), Some(2));
+        assert_eq!(kind_value("2"), Some(2));
+        assert_eq!(kind_value("3"), None);
+        assert_eq!(state_value("OPEN"), Some(3));
+        assert_eq!(state_value("3"), Some(3));
+        assert_eq!(state_value("8"), Some(8));
+        assert_eq!(state_value("0"), None, "0 is not a state");
+        assert_eq!(state_value("9"), None);
+        assert_eq!(state_value("opn"), None, "a typo is an error, not 'every state'");
+        assert_eq!(kind_name(1), "BINARY");
+        assert_eq!(kind_name(2), "FUTURES");
+        let contract = Contract { kind: 2, state: 3, ..Default::default() };
+        let value = contract_json(&contract);
+        assert_eq!((value["kind"].clone(), value["kind_name"].clone()), (json!(2), json!("FUTURES")), "number kept, name added");
+        assert_eq!((value["state"].clone(), value["state_name"].clone()), (json!(3), json!("OPEN")));
+    }
 
     #[test]
     fn public_fills_are_anonymised() {
