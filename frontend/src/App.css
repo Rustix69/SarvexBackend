@@ -2594,3 +2594,31 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
 @media (max-width: 420px) {
   .market-grid { grid-template-columns: minmax(0, 1fr) !important; }
 }
+
+/* ---- Mobile: Terminal (binary and futures) ---- */
+@media (max-width: 760px) {
+  /* one column; the order ticket comes right after the chart, before oracle details, recent trades and the book */
+  .terminal-page { display: flex !important; flex-direction: column; gap: 8px; padding: 6px !important; }
+  .terminal-page .market-main, .terminal-page .trade-side { display: contents !important; }
+  .terminal-page .trade-ticket-column { order: 4; }
+  .terminal-page .oracle-details, .terminal-page .contracts-table, .terminal-page .lower-grid { order: 6; }
+  .terminal-page .trade-side > .book-card { order: 7; }
+  .terminal-page .detail-heading { align-items: flex-start; gap: 10px; }
+  .terminal-page .detail-heading h1 { font-size: 20px; line-height: 1.25; overflow-wrap: anywhere; }
+  .terminal-page .metric-row { flex-wrap: wrap; gap: 6px 14px; }
+
+  /* futures chart header: title and timeframe buttons wrap instead of overflowing */
+  .terminal-page .future-chart-topline { flex-wrap: wrap; padding: 6px 0; }
+  .terminal-page .future-chart-title { flex-wrap: wrap; min-width: 0; }
+  .terminal-page .future-chart-meta { flex-wrap: wrap; gap: 2px 12px; padding: 4px 0; }
+  .terminal-page .future-chart-meta strong { white-space: nowrap; }
+  .terminal-page .future-chart-meta span:last-child { margin-left: 0; }
+  .terminal-page .future-chart-periods button { height: 32px; min-width: 36px; }
+
+  /* tap targets */
+  .terminal-page .ticket-tabs button, .terminal-page .order-type-toggle button, .terminal-page .outcome-toggle button, .terminal-page .quick-amounts button { min-height: 40px; }
+  .terminal-page .trade-btn { min-height: 46px; }
+  .terminal-page .ticket input { font-size: 16px; } /* stops iOS zooming the page on focus */
+  .terminal-page .contract-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
+  .terminal-page .contract-row em { grid-column: 1 / -1; }
+}

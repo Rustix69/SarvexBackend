@@ -3379,7 +3379,9 @@ function formatFutureTick(market) {
 
 function formatFutureTickDiff(market, ticks) {
   const meta = futureMeta(market)
-  const value = Number(ticks || 0) / meta.divider
+  const raw = Number(ticks ?? 0)
+  if (!Number.isFinite(raw)) return '--' // empty book: spread() returns '--'
+  const value = raw / meta.divider
   return `${value.toLocaleString(undefined, { maximumFractionDigits: meta.decimals })}${meta.suffix || ''}`
 }
 
