@@ -2541,3 +2541,56 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
 .docs-item small { font-size: 11.5px; color: #8e8c97; line-height: 1.35; }
 .docs-item:hover, .docs-item:focus-visible { background: #24232b; outline: none; }
 .docs-item.active { background: #24232b; box-shadow: inset 2px 0 0 #c9c9c9; }
+
+/* ---- Mobile (phones): shared header, Discover and Futures ---- */
+@media (max-width: 1100px) {
+  /* header never has a fixed height once it wraps; nav scrolls instead of overlapping the page */
+  .topbar { height: auto !important; padding: 8px 16px 0 !important; row-gap: 4px !important; }
+  .topbar-center { min-width: 0; }
+  .main-nav { min-width: 0; flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .main-nav::-webkit-scrollbar { display: none; }
+  .main-nav .nav-link { flex: 0 0 auto; white-space: nowrap; }
+  /* Discover: board and request panel stack so the board has room */
+  .dashboard-hero { grid-template-columns: minmax(0, 1fr) !important; }
+}
+@media (max-width: 760px) {
+  html, body { overflow-x: hidden; }
+
+  /* Header: brand + account on row 1, search on row 2, scrolling nav on row 3 */
+  .topbar { height: auto !important; grid-template-columns: minmax(0, 1fr) auto !important; gap: 6px 10px !important; padding: 8px 12px 0 !important; }
+  .topbar-center { grid-column: 1 / -1 !important; order: 3; display: grid !important; gap: 6px !important; min-width: 0; }
+  .user-cluster { justify-self: end; }
+  .user-cluster .nav-link, .user-dot, .user-menu { display: none; }
+  .global-search-wrap, .global-search-wrap .global-search { max-width: none !important; width: 100%; }
+  .main-nav { display: flex; flex-wrap: nowrap !important; overflow-x: auto; margin: 0 -12px; padding: 0 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .main-nav::-webkit-scrollbar { display: none; }
+  .main-nav .nav-link { flex: 0 0 auto; white-space: nowrap; padding: 14px 10px !important; }
+  .search-results { max-width: calc(100vw - 24px); }
+
+  /* Discover / Futures page frame */
+  .dashboard-page { padding: 0 12px 28px !important; }
+  .category-nav { justify-content: flex-start !important; scrollbar-width: none; }
+  .category-nav::-webkit-scrollbar { display: none; }
+  .dashboard-hero { grid-template-columns: minmax(0, 1fr) !important; }
+  .live-panel { display: none; }
+  .trending-section-head { flex-wrap: wrap; gap: 6px 12px; }
+  .status-bar { margin-top: 24px; gap: 16px; flex-wrap: wrap; }
+
+  /* Departures board: each market is a two-line card (date, icon, title / Yes, No) */
+  .dep-head { padding: 10px 12px; gap: 8px 12px; }
+  .dep-cols { display: none; }
+  .dep-row { grid-template-columns: 58px 30px minmax(0, 1fr) !important; gap: 6px; padding: 5px 10px; }
+  .dep-row > span:nth-child(4) { display: none; }
+  .dep-row > .dep-trade { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; }
+  .dep-row > span:nth-child(3) { min-height: 34px; }
+  .dep-title { white-space: normal; overflow: visible; text-overflow: clip; font-size: 11px; line-height: 1.35; }
+  .dep-trade em { padding: 9px 8px; }
+  .dep-foot { padding: 10px 12px; gap: 14px; flex-wrap: wrap; }
+
+  /* Request-a-market panel */
+  .rq-panel, .req-panel { min-width: 0; }
+  .req-chips { flex-wrap: wrap; }
+}
+@media (max-width: 420px) {
+  .market-grid { grid-template-columns: minmax(0, 1fr) !important; }
+}
