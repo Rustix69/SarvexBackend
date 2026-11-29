@@ -2803,17 +2803,17 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
               return (
                 <Fragment key={`${position.user_id || position.userId}-${position.ticker}`}>
                 <div className="portfolio-row positions-row">
-                  <span>
+                  <span data-label="Ticker">
                     <button className="portfolio-contract-link" type="button" onClick={() => onSelectMarket(position.ticker)}>
                       {position.ticker}
                     </button>
                   </span>
-                  <span>{scalar ? futuresPositionLabel(qty) : qty}</span>
-                  <span>{scalar ? formatFuturePrice(market, avgPriceTicks(position)) : formatUSDC(positionAvgMicro(position))}</span>
-                  <span>{mark ? (scalar ? formatFuturePrice(market, mark) : `${mark}¢`) : '--'}</span>
-                  <span className={pnlClassName(pnl)}>{formatSignedUSDC(pnl)}</span>
-                  <span>{formatUSDC(position.realized_pnl_micro_usdc ?? position.realizedPnlMicroUsdc)}</span>
-                  <span>
+                  <span data-label="Net qty">{scalar ? futuresPositionLabel(qty) : qty}</span>
+                  <span data-label="Avg">{scalar ? formatFuturePrice(market, avgPriceTicks(position)) : formatUSDC(positionAvgMicro(position))}</span>
+                  <span data-label="Mark">{mark ? (scalar ? formatFuturePrice(market, mark) : `${mark}¢`) : '--'}</span>
+                  <span className={pnlClassName(pnl)} data-label="Live PnL">{formatSignedUSDC(pnl)}</span>
+                  <span data-label="Realized">{formatUSDC(position.realized_pnl_micro_usdc ?? position.realizedPnlMicroUsdc)}</span>
+                  <span data-label="Action">
                     <button
                       className="exit-position-btn"
                       type="button"
@@ -3000,11 +3000,11 @@ function MarginPanel({ margin }) {
           const saved = Number(event.standalone_micro_usdc) - Number(event.margin_micro_usdc)
           return (
             <div className="portfolio-row margin-row" key={event.event_ticker}>
-              <span title={event.ineligible_reason || ''}>{event.event_ticker}{event.eligible === false ? ' *' : ''}</span>
-              <span>{formatUSDC(event.margin_micro_usdc)}</span>
-              <span>{formatUSDC(event.standalone_micro_usdc)}</span>
-              <span className={saved > 0 ? 'pnl-positive' : ''}>{formatUSDC(saved)}</span>
-              <span>{event.worst_outcome || '--'}</span>
+              <span data-label="Event" title={event.ineligible_reason || ''}>{event.event_ticker}{event.eligible === false ? ' *' : ''}</span>
+              <span data-label="Portfolio">{formatUSDC(event.margin_micro_usdc)}</span>
+              <span data-label="If separate">{formatUSDC(event.standalone_micro_usdc)}</span>
+              <span className={saved > 0 ? 'pnl-positive' : ''} data-label="Saved">{formatUSDC(saved)}</span>
+              <span data-label="Worst case at">{event.worst_outcome || '--'}</span>
             </div>
           )
         })}
@@ -3141,13 +3141,13 @@ function PortfolioOrderRow({ order, market, busy, authed, onCancel }) {
   const filled = orderStatusLabel(order.status) === 'Filled' && !filledRaw ? total : filledRaw
   return (
     <div className="portfolio-row orders-row">
-      <span>{order.ticker}</span>
-      <span>{scalar ? futuresOrderLabel(order) : `${intent.action} ${intent.side}`}</span>
-      <span>{scalar ? formatFuturePrice(market, price) : `${price}¢`}</span>
-      <span>{total || '—'}</span>
-      <span>{total ? `${filled}/${total}` : '—'}</span>
-      <span>{formatPortfolioOrderStatus(order)}</span>
-      <span>{activeOrderStatus(order.status) ? <button className="cancel-order-btn" type="button" disabled={!authed || busy} onClick={onCancel}>Cancel</button> : null}</span>
+      <span data-label="Ticker">{order.ticker}</span>
+      <span data-label="Trade">{scalar ? futuresOrderLabel(order) : `${intent.action} ${intent.side}`}</span>
+      <span data-label="Price">{scalar ? formatFuturePrice(market, price) : `${price}¢`}</span>
+      <span data-label="Qty">{total || '—'}</span>
+      <span data-label="Filled">{total ? `${filled}/${total}` : '—'}</span>
+      <span data-label="Status">{formatPortfolioOrderStatus(order)}</span>
+      <span data-label="Action">{activeOrderStatus(order.status) ? <button className="cancel-order-btn" type="button" disabled={!authed || busy} onClick={onCancel}>Cancel</button> : null}</span>
     </div>
   )
 }

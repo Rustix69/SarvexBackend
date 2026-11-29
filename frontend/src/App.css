@@ -2622,3 +2622,28 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
   .terminal-page .contract-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 6px; }
   .terminal-page .contract-row em { grid-column: 1 / -1; }
 }
+
+/* ---- Mobile: Portfolio tables become label/value cards ---- */
+@media (max-width: 650px) {
+  .portfolio-row.header, .portfolio-row.positions-header { display: none !important; }
+  .portfolio-row.positions-row, .portfolio-row.orders-row:not(.header), .portfolio-row.margin-row:not(.header) {
+    display: flex !important; flex-direction: column; align-items: stretch; gap: 7px; padding: 12px 0 !important; min-height: 0;
+  }
+  .portfolio-row[class*="-row"]:not(.header) > span { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; text-align: right !important; }
+  .portfolio-row[class*="-row"]:not(.header) > span[data-label]::before { content: attr(data-label); flex: 0 0 auto; color: #8a8a93; font: 10px var(--pf-mono, monospace); letter-spacing: .1em; text-transform: uppercase; }
+  .portfolio-row[class*="-row"]:not(.header) > span:first-child { justify-content: flex-start; font-weight: 600; }
+  .portfolio-row[class*="-row"]:not(.header) > span:first-child::before { content: none; }
+  .portfolio-row[class*="-row"]:not(.header) > span[data-label="Action"] { justify-content: flex-end; }
+  .portfolio-row[class*="-row"]:not(.header) > span[data-label="Action"]::before { content: none; }
+  .portfolio-row[class*="-row"]:not(.header) > span:empty { display: none; }
+}
+
+/* ---- Mobile: Requests filters become one scrolling chip strip ---- */
+@media (max-width: 760px) {
+  .rq-side { display: flex !important; flex-wrap: nowrap !important; align-items: center; gap: 6px !important; overflow-x: auto; margin: 0 -12px; padding: 4px 12px 8px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .rq-side::-webkit-scrollbar { display: none; }
+  .rq-side h4 { flex: 0 0 auto; margin: 0 2px 0 8px !important; }
+  .rq-side h4:first-child { margin-left: 0 !important; }
+  .rq-side .rq-filter { flex: 0 0 auto; white-space: nowrap; gap: 6px; padding: 8px 12px; border: 1px solid var(--pf-line2); }
+  .rq-side .rq-filter.active { border-color: #c9c9c9; }
+}
