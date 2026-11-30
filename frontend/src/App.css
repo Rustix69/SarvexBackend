@@ -2535,7 +2535,7 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
 .nav-docs { display: inline-flex; align-items: center; gap: 5px; }
 .nav-docs svg { transition: transform .15s; }
 .nav-docs[aria-expanded="true"] svg { transform: rotate(180deg); }
-.docs-menu { position: fixed; z-index: 80; width: 268px; padding: 6px; background: #17161b; border: 1px solid #2c2b33; border-radius: 8px; box-shadow: 0 14px 34px rgba(0,0,0,.45); display: grid; gap: 2px; }
+.docs-menu { position: fixed; z-index: 1000; width: 268px; padding: 6px; background: #17161b; border: 1px solid #2c2b33; border-radius: 8px; box-shadow: 0 14px 34px rgba(0,0,0,.45); display: grid; gap: 2px; }
 .docs-item { display: grid; gap: 2px; text-align: left; padding: 10px 12px; border: 0; border-radius: 6px; background: transparent; color: #d9d7df; cursor: pointer; font-family: inherit; }
 .docs-item strong { font-size: 13px; font-weight: 600; }
 .docs-item small { font-size: 11.5px; color: #8e8c97; line-height: 1.35; }

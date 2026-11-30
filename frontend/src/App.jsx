@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Activity,
   ArrowLeft,
@@ -1078,7 +1079,7 @@ function DocsMenu({ activeView, onNavigateView }) {
       >
         Docs <ChevronDown size={12} />
       </button>
-      {open ? (
+      {open ? createPortal(
         <div className="docs-menu" role="menu" ref={menuRef} style={{ left: pos.left, top: pos.top }}>
           {DOCS_ITEMS.map(([id, label, hint]) => (
             <button
@@ -1092,7 +1093,8 @@ function DocsMenu({ activeView, onNavigateView }) {
               <small>{hint}</small>
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </>
   )
