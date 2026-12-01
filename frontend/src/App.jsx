@@ -2152,7 +2152,9 @@ function loadSideTabs() {
 function SidePanelTabs({ book, fills, market, account }) {
   const [tabs, setTabs] = useState(loadSideTabs)
   const [adding, setAdding] = useState(false)
+  const [menuPos, setMenuPos] = useState({ left: 0, top: 0 })
   const addRef = useRef(null)
+  const menuRef = useRef(null)
 
   const save = (next) => {
     setTabs(next)
@@ -2167,9 +2169,16 @@ function SidePanelTabs({ book, fills, market, account }) {
 
   useEffect(() => {
     if (!adding) return undefined
-    const away = (event) => { if (!addRef.current?.contains(event.target)) setAdding(false) }
+    const away = (event) => { if (!addRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) setAdding(false) }
+    const dismiss = () => setAdding(false)
     document.addEventListener('mousedown', away)
-    return () => document.removeEventListener('mousedown', away)
+    window.addEventListener('resize', dismiss)
+    window.addEventListener('scroll', dismiss, true)
+    return () => {
+      document.removeEventListener('mousedown', away)
+      window.removeEventListener('resize', dismiss)
+      window.removeEventListener('scroll', dismiss, true)
+    }
   }, [adding])
 
   return (
@@ -2183,11 +2192,18 @@ function SidePanelTabs({ book, fills, market, account }) {
         ))}
         {available.length ? (
           <span className="side-tab-add" ref={addRef}>
-            <button type="button" aria-label="Add a tab" aria-expanded={adding} onClick={() => setAdding((value) => !value)}><Plus size={14} /></button>
-            {adding ? (
-              <div className="side-tab-menu" role="menu">
+            <button type="button" aria-label="Add a tab" aria-expanded={adding} onClick={() => {
+              if (!adding && addRef.current) {
+                const rect = addRef.current.getBoundingClientRect()
+                setMenuPos({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 150)), top: rect.bottom + 2 })
+              }
+              setAdding((value) => !value)
+            }}><Plus size={14} /></button>
+            {adding ? createPortal(
+              <div className="side-tab-menu" role="menu" ref={menuRef} style={{ left: menuPos.left, top: menuPos.top }}>
                 {available.map((id) => <button key={id} type="button" role="menuitem" onClick={() => add(id)}>{SIDE_TABS[id]}</button>)}
-              </div>
+              </div>,
+              document.body,
             ) : null}
           </span>
         ) : null}

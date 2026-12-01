@@ -2660,7 +2660,7 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
 .side-tab-add { position: relative; flex: none; }
 .side-tab-add > button { background: transparent; border: 0; color: #aaa9b1; padding: 8px 6px; cursor: pointer; display: grid; place-items: center; }
 .side-tab-add > button:hover { color: #fff; }
-.side-tab-menu { position: absolute; top: 100%; left: 0; z-index: 60; min-width: 130px; padding: 4px; background: #17161b; border: 1px solid #2c2b33; border-radius: 6px; box-shadow: 0 10px 24px rgba(0,0,0,.45); display: grid; }
+.side-tab-menu { position: fixed; z-index: 1000; min-width: 130px; padding: 4px; background: #17161b; border: 1px solid #2c2b33; border-radius: 6px; box-shadow: 0 10px 24px rgba(0,0,0,.45); display: grid; }
 .side-tab-menu button { background: transparent; border: 0; color: #dedce5; font-size: 12px; text-align: left; padding: 7px 9px; border-radius: 4px; cursor: pointer; }
 .side-tab-menu button:hover { background: #242429; }
 .side-panel-body > .book-card, .side-panel-body > .trades-card { border-top: 0; }
