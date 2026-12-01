@@ -956,6 +956,7 @@ function App() {
           busy={busy}
           onBack={() => handleViewNav('futures')}
           onTrade={executeTrade}
+          account={{ authed, balance, positions, orders, margin, marketPrices, marketByTicker, onSelectMarket: handleMarketSelect }}
         />
       ) : activeView === 'trade' && selectedMarket ? (
         <MarketDetail
@@ -971,6 +972,7 @@ function App() {
           busy={busy}
           onBack={handleMarketsNav}
           onTrade={executeTrade}
+          account={{ authed, balance, positions, orders, margin, marketPrices, marketByTicker, onSelectMarket: handleMarketSelect }}
         />
       ) : activeView === 'portfolio' ? (
         <PortfolioPage
@@ -2125,7 +2127,157 @@ function TerminalWatchlist({ markets, selectedTicker, onSelect, fills = [], pinn
   )
 }
 
-function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin }) {
+const SIDE_TABS = {
+  book: 'Order book',
+  positions: 'Positions',
+  orders: 'Orders',
+  trades: 'Trades',
+  balance: 'Balance',
+  margin: 'Margin',
+}
+const SIDE_TABS_KEY = 'sx.sidepanel.v1'
+
+function loadSideTabs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIDE_TABS_KEY) || 'null')
+    const open = Array.isArray(saved?.open) ? saved.open.filter((id) => SIDE_TABS[id] && id !== 'book') : []
+    return { open: ['book', ...open], active: SIDE_TABS[saved?.active] && (saved.active === 'book' || open.includes(saved.active)) ? saved.active : 'book' }
+  } catch {
+    return { open: ['book'], active: 'book' }
+  }
+}
+
+// The right-hand panel above the ticket: Order book by default, and the user
+// can add Positions / Orders / Trades / Balance / Margin through the + button.
+function SidePanelTabs({ book, fills, market, account }) {
+  const [tabs, setTabs] = useState(loadSideTabs)
+  const [adding, setAdding] = useState(false)
+  const addRef = useRef(null)
+
+  const save = (next) => {
+    setTabs(next)
+    try { localStorage.setItem(SIDE_TABS_KEY, JSON.stringify({ open: next.open.filter((id) => id !== 'book'), active: next.active })) } catch { /* storage unavailable */ }
+  }
+  const add = (id) => { setAdding(false); save({ open: [...tabs.open, id], active: id }) }
+  const close = (id) => {
+    const open = tabs.open.filter((tab) => tab !== id)
+    save({ open, active: tabs.active === id ? 'book' : tabs.active })
+  }
+  const available = Object.keys(SIDE_TABS).filter((id) => !tabs.open.includes(id))
+
+  useEffect(() => {
+    if (!adding) return undefined
+    const away = (event) => { if (!addRef.current?.contains(event.target)) setAdding(false) }
+    document.addEventListener('mousedown', away)
+    return () => document.removeEventListener('mousedown', away)
+  }, [adding])
+
+  return (
+    <div className="side-panel">
+      <div className="side-tabs" role="tablist">
+        {tabs.open.map((id) => (
+          <span key={id} className={tabs.active === id ? 'side-tab active' : 'side-tab'}>
+            <button type="button" role="tab" aria-selected={tabs.active === id} onClick={() => save({ ...tabs, active: id })}>{SIDE_TABS[id]}</button>
+            {id !== 'book' ? <button type="button" className="side-tab-x" aria-label={`Close ${SIDE_TABS[id]}`} onClick={() => close(id)}><X size={11} /></button> : null}
+          </span>
+        ))}
+        {available.length ? (
+          <span className="side-tab-add" ref={addRef}>
+            <button type="button" aria-label="Add a tab" aria-expanded={adding} onClick={() => setAdding((value) => !value)}><Plus size={14} /></button>
+            {adding ? (
+              <div className="side-tab-menu" role="menu">
+                {available.map((id) => <button key={id} type="button" role="menuitem" onClick={() => add(id)}>{SIDE_TABS[id]}</button>)}
+              </div>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+      <div className="side-panel-body">
+        {tabs.active === 'book' ? book : <SideTabBody id={tabs.active} fills={fills} market={market} account={account} />}
+      </div>
+    </div>
+  )
+}
+
+function SideRow({ label, value, tone }) {
+  return <div className="side-row"><span>{label}</span><strong className={tone || ''}>{value}</strong></div>
+}
+
+function SideTabBody({ id, fills, market, account }) {
+  const { authed, balance, positions = [], orders = [], margin, marketPrices = {}, marketByTicker = {}, onSelectMarket } = account
+  if (id === 'trades') return <RecentTrades fills={fills} market={market} />
+  if (!authed) return <div className="side-empty">Sign in to see your {SIDE_TABS[id].toLowerCase()}.</div>
+
+  if (id === 'balance') {
+    const cash = balance?.cash_micro_usdc ?? balance?.cashMicroUsdc
+    const held = balance?.held_micro_usdc ?? balance?.heldMicroUsdc
+    const total = balance?.total_micro_usdc ?? balance?.totalMicroUsdc ?? Number(cash || 0) + Number(held || 0)
+    return (
+      <div className="side-list">
+        <SideRow label="Total" value={formatUSDC(total)} />
+        <SideRow label="Available" value={formatUSDC(cash)} />
+        <SideRow label="In positions / orders" value={formatUSDC(held)} />
+      </div>
+    )
+  }
+
+  if (id === 'positions') {
+    const open = positions.filter((position) => positionQty(position) !== 0)
+    if (!open.length) return <div className="side-empty">No open positions.</div>
+    return (
+      <div className="side-list">
+        {open.map((position) => {
+          const m = marketByTicker[position.ticker]
+          const pnl = livePnlMicro(position, marketPrices[position.ticker] || 0, m)
+          return (
+            <button type="button" className="side-item" key={position.ticker} onClick={() => onSelectMarket?.(position.ticker)}>
+              <span>{position.ticker}</span>
+              <em>{positionQty(position)} ct</em>
+              <strong className={pnlClassName(pnl)}>{formatSignedUSDC(pnl)}</strong>
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
+
+  if (id === 'orders') {
+    const active = orders.filter((order) => activeOrderStatus(order.status)).slice(0, 20)
+    if (!active.length) return <div className="side-empty">No open orders.</div>
+    return (
+      <div className="side-list">
+        {active.map((order, index) => {
+          const m = marketByTicker[order.ticker]
+          const scalar = isFutureMarket(m)
+          const rawPrice = order.price_ticks || order.priceTicks
+          const intent = binaryIntent(order, rawPrice)
+          return (
+            <div className="side-item" key={order.order_id || order.orderId || index}>
+              <span>{order.ticker}</span>
+              <em>{scalar ? futuresOrderLabel(order) : `${intent.action} ${intent.side}`}</em>
+              <strong>{scalar ? formatFuturePrice(m, rawPrice) : `${intent.ticks}¢`} · {formatPortfolioOrderStatus(order)}</strong>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  if (id === 'margin') {
+    const events = (margin?.events || []).filter((event) => Number(event.margin_micro_usdc) > 0)
+    if (!margin || !events.length) return <div className="side-empty">No margin in use.</div>
+    return (
+      <div className="side-list">
+        <SideRow label="Portfolio margin" value={formatUSDC(margin.total_margin_micro_usdc)} />
+        <SideRow label="Total saved" value={formatUSDC(margin.savings_micro_usdc)} tone="pnl-positive" />
+        {events.map((event) => <SideRow key={event.event_ticker} label={event.event_ticker} value={formatUSDC(event.margin_micro_usdc)} />)}
+      </div>
+    )
+  }
+  return null
+}
+
+function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin, account }) {
   const bestBid = Number(orderbook?.bids?.[0]?.price_ticks || orderbook?.bids?.[0]?.priceTicks || 0)
   const bestAsk = Number(orderbook?.asks?.[0]?.price_ticks || orderbook?.asks?.[0]?.priceTicks || 0)
   const last = Number(fills?.[fills.length - 1]?.price_ticks || fills?.[fills.length - 1]?.priceTicks || bestAsk || bestBid || 50)
@@ -2176,7 +2328,7 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
       </section>
 
       <aside className="trade-side">
-        <OrderBook book={orderbook} market={market} onPick={pick} outcome={outcome} onOutcomeChange={setOutcome} />
+        <SidePanelTabs book={<OrderBook book={orderbook} market={market} onPick={pick} outcome={outcome} onOutcomeChange={setOutcome} />} fills={fills} market={market} account={account} />
         <div className="trade-ticket-column">
           <TradeTicket
             market={market}
@@ -2241,7 +2393,7 @@ function chartFillSide(fill) {
   return 'yes'
 }
 
-function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin }) {
+function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin, account }) {
   const [chartPeriod, setChartPeriod] = useState('1h')
   const bestBid = Number(orderbook?.bids?.[0]?.price_ticks || orderbook?.bids?.[0]?.priceTicks || 0)
   const bestAsk = Number(orderbook?.asks?.[0]?.price_ticks || orderbook?.asks?.[0]?.priceTicks || 0)
@@ -2312,7 +2464,7 @@ function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, 
       </section>
 
       <aside className="trade-side">
-        <OrderBook book={orderbook} market={market} />
+        <SidePanelTabs book={<OrderBook book={orderbook} market={market} />} fills={fills} market={market} account={account} />
         <div className="trade-ticket-column">
           <FutureTradeTicket
             key={market.ticker}
