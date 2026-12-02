@@ -319,16 +319,18 @@ function App() {
   )
 
   const authenticate = useCallback(
-    async ({ mode, userId, email, name, password }) => {
+    async ({ mode, userId, email, name, password, credential }) => {
       setBusy(true)
       setError('')
       try {
-        const payload = mode === 'register'
-          ? { user_id: userId, email, name, password }
-          : email.includes('@') ? { email, password } : { user_id: userId, password }
+        const payload = mode === 'google'
+          ? { credential }
+          : mode === 'register'
+            ? { user_id: userId, email, name, password }
+            : email.includes('@') ? { email, password } : { user_id: userId, password }
         // Authentication intentionally has no client-side timeout; the auth
         // service may take longer while creating or verifying an account.
-        const body = await fetch(`${API_BASE}/v1/auth/${mode === 'register' ? 'register' : 'login'}`, {
+        const body = await fetch(`${API_BASE}/v1/auth/${mode === 'google' ? 'google' : mode === 'register' ? 'register' : 'login'}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -347,7 +349,7 @@ function App() {
         setAccount({ userId: nextUserId, email: nextEmail, name: nextName })
         setToken(body.token)
         setAuthOpen(false)
-        track(mode === 'register' ? 'signup_complete' : 'login')
+        track(mode === 'register' || body.created ? 'signup_complete' : 'login')
       } catch (err) {
         setError(err.message)
       } finally {
@@ -1160,6 +1162,47 @@ function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMar
   )
 }
 
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || ''
+
+// "Continue with Google". Hidden unless VITE_GOOGLE_CLIENT_ID is set.
+function GoogleButton({ onCredential }) {
+  const holder = useRef(null)
+  const callback = useRef(onCredential)
+  useEffect(() => { callback.current = onCredential })
+
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID || !holder.current) return undefined
+    let cancelled = false
+    const draw = () => {
+      if (cancelled || !window.google?.accounts?.id || !holder.current) return
+      window.google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: (response) => callback.current(response.credential) })
+      window.google.accounts.id.renderButton(holder.current, { theme: 'filled_black', size: 'large', text: 'continue_with', shape: 'rectangular', width: 320 })
+    }
+    if (window.google?.accounts?.id) {
+      draw()
+    } else {
+      let script = document.querySelector('script[data-google-gsi]')
+      if (!script) {
+        script = document.createElement('script')
+        script.src = 'https://accounts.google.com/gsi/client'
+        script.async = true
+        script.dataset.googleGsi = '1'
+        document.head.appendChild(script)
+      }
+      script.addEventListener('load', draw)
+    }
+    return () => { cancelled = true }
+  }, [])
+
+  if (!GOOGLE_CLIENT_ID) return null
+  return (
+    <div className="auth-google">
+      <div className="auth-or"><span>or</span></div>
+      <div ref={holder} className="auth-google-btn" />
+    </div>
+  )
+}
+
 function AuthDialog({ mode, busy, error, onClose, onModeChange, onSubmit }) {
   const [identifier, setIdentifier] = useState('')
   const [userId, setUserId] = useState('')
@@ -1208,6 +1251,7 @@ function AuthDialog({ mode, busy, error, onClose, onModeChange, onSubmit }) {
             {mode === 'register' ? 'Create account' : 'Log in'}
           </button>
         </form>
+        <GoogleButton onCredential={(credential) => onSubmit({ mode: 'google', credential })} />
         <p className="auth-footnote">Your password is stored securely and is never shown in the platform.</p>
       </section>
     </div>

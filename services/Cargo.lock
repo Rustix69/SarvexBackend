@@ -895,6 +895,7 @@ dependencies = [
  "axum 0.8.9",
  "chrono",
  "prost-types",
+ "reqwest",
  "sarvex-auth",
  "sarvex-contracts",
  "sarvex-db",
