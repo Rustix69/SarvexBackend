@@ -2676,3 +2676,9 @@ button.side-item:hover span { color: #fff; }
 .side-item em { font-style: normal; color: #88878f; flex: none; }
 .side-panel { align-content: start; }
 .side-panel .book-card { max-height: none; }
+
+/* Google sign-in */
+.auth-google { display: grid; gap: 12px; margin-top: 14px; }
+.auth-or { display: flex; align-items: center; gap: 10px; color: #88878f; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
+.auth-or::before, .auth-or::after { content: ''; flex: 1; height: 1px; background: #2d2d33; }
+.auth-google-btn { display: flex; justify-content: center; min-height: 44px; }

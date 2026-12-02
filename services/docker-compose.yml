@@ -289,6 +289,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-}
       JWT_ISSUER: ${JWT_ISSUER:-sarvex}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-sarvex-client}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       HTTP_PORT: 18080
       RUST_LOG: info
     depends_on:

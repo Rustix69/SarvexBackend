@@ -21,3 +21,8 @@ test/
 __pycache__/
 *.pyc
 cli/sarvaex-cli.zip
+
+# OAuth client secrets - never commit
+sarvaex_auth.json
+*_auth.json
+client_secret*.json

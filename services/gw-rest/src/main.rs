@@ -269,6 +269,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/health/overview", get(health_overview))
         .route("/v1/auth/register", post(register))
         .route("/v1/auth/login", post(login))
+        .route("/v1/auth/google", post(google_login))
         .route("/v1/telemetry", post(telemetry::ingest))
         .route("/v1/account/profile", get(get_profile))
         .route(
@@ -609,6 +610,125 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, Json(input)
             "AUTH_ERROR",
             &error.to_string(),
         ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleLoginRequest {
+    credential: String,
+}
+
+/// Checks the claims Google returns for an ID token. Returns (email, name).
+fn check_google_claims(claims: &Value, client_id: &str, now_secs: i64) -> Result<(String, String), &'static str> {
+    let text = |key: &str| claims.get(key).and_then(Value::as_str).unwrap_or_default();
+    if client_id.is_empty() || text("aud") != client_id {
+        return Err("token was not issued for this app");
+    }
+    if text("iss") != "accounts.google.com" && text("iss") != "https://accounts.google.com" {
+        return Err("token was not issued by Google");
+    }
+    if text("exp").parse::<i64>().map_or(true, |exp| exp <= now_secs) {
+        return Err("token has expired");
+    }
+    let verified = claims.get("email_verified").map_or(false, |v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
+    let email = text("email").trim().to_ascii_lowercase();
+    if !verified || !valid_email(&email) {
+        return Err("Google account email is not verified");
+    }
+    Ok((email, text("name").trim().chars().take(80).collect()))
+}
+
+async fn google_login(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<GoogleLoginRequest>) -> Response {
+    let client_id = std::env::var("GOOGLE_CLIENT_ID").unwrap_or_default();
+    if client_id.is_empty() {
+        return error_response(StatusCode::NOT_IMPLEMENTED, "NOT_CONFIGURED", "Google sign-in is not enabled");
+    }
+    if input.credential.is_empty() || input.credential.len() > 4096 {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "credential is required");
+    }
+    // Google validates the signature and expiry; we then check audience, issuer and email.
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(8)).build() {
+        Ok(value) => value,
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "AUTH_ERROR", &error.to_string()),
+    };
+    let claims = match client.get("https://oauth2.googleapis.com/tokeninfo").query(&[("id_token", input.credential.as_str())]).send().await {
+        Ok(response) if response.status().is_success() => match response.json::<Value>().await {
+            Ok(value) => value,
+            Err(_) => return error_response(StatusCode::BAD_GATEWAY, "AUTH_ERROR", "Google returned an unreadable response"),
+        },
+        Ok(_) => return error_response(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "invalid Google credential"),
+        Err(_) => return error_response(StatusCode::BAD_GATEWAY, "AUTH_ERROR", "could not reach Google"),
+    };
+    let (email, google_name) = match check_google_claims(&claims, &client_id, Utc::now().timestamp()) {
+        Ok(value) => value,
+        Err(message) => return error_response(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", message),
+    };
+
+    let existing = match sqlx::query("SELECT subject_id, user_id, display_name, email, status FROM auth.users WHERE email_normalized=$1")
+        .bind(&email).fetch_optional(&state.pool).await {
+        Ok(value) => value,
+        Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &error.to_string()),
+    };
+    let (user_id, display_name, stored_email, subject_id, created) = if let Some(row) = existing {
+        if row.get::<String, _>("status") != "ACTIVE" {
+            return error_response(StatusCode::FORBIDDEN, "ACCOUNT_INACTIVE", "account is not active");
+        }
+        (row.get::<String, _>("user_id"), row.get::<String, _>("display_name"), row.get::<String, _>("email"), row.get::<Uuid, _>("subject_id"), false)
+    } else {
+        // New account: random public id (the email must never leak into user_id) and
+        // a random password nobody knows, so only Google can log in until one is set.
+        let user_id = format!("g_{}", &Uuid::new_v4().simple().to_string()[..10]);
+        let display_name = if google_name.is_empty() { user_id.clone() } else { google_name };
+        let password_hash = match hash_password(&Uuid::new_v4().to_string()) {
+            Ok(value) => value,
+            Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "AUTH_ERROR", &error.to_string()),
+        };
+        let mut tx = match state.pool.begin().await {
+            Ok(value) => value,
+            Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &error.to_string()),
+        };
+        let subject_id = match sqlx::query_scalar::<_, Uuid>("INSERT INTO auth.users (user_id, email, email_normalized, display_name) VALUES ($1,$2,$2,$3) RETURNING subject_id")
+            .bind(&user_id).bind(&email).bind(&display_name).fetch_one(&mut *tx).await {
+            Ok(value) => value,
+            Err(error) if is_unique_violation(&error) => return error_response(StatusCode::CONFLICT, "ALREADY_EXISTS", "account already exists, try again"),
+            Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &error.to_string()),
+        };
+        let mut statements = vec![
+            sqlx::query("INSERT INTO auth.credentials (subject_id, password_hash) VALUES ($1,$2)").bind(subject_id).bind(password_hash),
+            sqlx::query("INSERT INTO risk.user_limits (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING").bind(user_id.clone()),
+        ];
+        for code in [format!("LIAB:USER:{user_id}:CASH"), format!("LIAB:USER:{user_id}:HOLDS")] {
+            statements.push(sqlx::query("INSERT INTO ledger.accounts (account_code, account_type, currency, user_id) VALUES ($1,'LIABILITY','USDC',$2) ON CONFLICT (account_code) DO NOTHING").bind(code).bind(user_id.clone()));
+        }
+        statements.push(sqlx::query("INSERT INTO auth.audit_events (subject_id, user_id, event_type) VALUES ($1,$2,'USER_REGISTERED')").bind(subject_id).bind(user_id.clone()));
+        for statement in statements {
+            if let Err(error) = statement.execute(&mut *tx).await {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &error.to_string());
+            }
+        }
+        if let Err(error) = tx.commit().await {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &error.to_string());
+        }
+        (user_id, display_name, email.clone(), subject_id, true)
+    };
+    admin_sync::record_location(&state.pool, &user_id, admin_sync::trusted_ip(&headers), admin_sync::edge_country(&headers), created);
+    if !created {
+        admin_sync::audit(
+            &state.pool,
+            admin_sync::AuditEvent {
+                subject_id: Some(subject_id),
+                user_id: user_id.clone(),
+                event_type: "USER_LOGIN",
+                key_id: None,
+                ip: admin_sync::trusted_ip(&headers),
+                user_agent: admin_sync::user_agent(&headers),
+                metadata: json!({"method":"google"}),
+            },
+        );
+    }
+    match state.auth.issue_with_scopes(&user_id, "trader", &default_jwt_scopes()) {
+        Ok(token) => Json(json!({"token":token,"token_type":"Bearer","user_id":user_id,"name":display_name,"email":stored_email,"created":created})).into_response(),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "AUTH_ERROR", &error.to_string()),
     }
 }
 
@@ -3553,6 +3673,21 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn google_claims_are_checked() {
+        let good = json!({"aud":"cid","iss":"https://accounts.google.com","exp":"2000","email":"A@B.com","email_verified":"true","name":"Ann"});
+        assert_eq!(check_google_claims(&good, "cid", 1000).unwrap().0, "a@b.com");
+        assert!(check_google_claims(&good, "other", 1000).is_err());
+        assert!(check_google_claims(&good, "cid", 3000).is_err());
+        let mut unverified = good.clone();
+        unverified["email_verified"] = json!("false");
+        assert!(check_google_claims(&unverified, "cid", 1000).is_err());
+        let mut forged = good.clone();
+        forged["iss"] = json!("evil.com");
+        assert!(check_google_claims(&forged, "cid", 1000).is_err());
+        assert!(check_google_claims(&good, "", 1000).is_err());
+    }
+
     #[test]
     fn normalizes_no_and_short_onto_the_yes_long_book() {
         let buy = Action::Buy as i32;
