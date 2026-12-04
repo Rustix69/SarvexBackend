@@ -2682,3 +2682,23 @@ button.side-item:hover span { color: #fff; }
 .auth-or { display: flex; align-items: center; gap: 10px; color: #88878f; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
 .auth-or::before, .auth-or::after { content: ''; flex: 1; height: 1px; background: #2d2d33; }
 .auth-google-btn { display: flex; justify-content: center; min-height: 44px; }
+
+/* Resizable terminal: drag the panel's left edge (width) or bottom edge (height). Desktop grid only. */
+.side-panel { position: relative; }
+.side-resize { position: absolute; z-index: 5; background: transparent; touch-action: none; }
+.side-resize:hover, .side-resize:focus-visible, .side-resize:active { background: #7653d8; outline: 0; }
+.side-resize-w { left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; }
+.side-resize-h { left: 0; right: 0; bottom: -1px; height: 6px; cursor: row-resize; }
+.side-panel-body { max-height: 640px; overflow: auto; }
+.side-panel.sized .side-panel-body { max-height: none; }
+@media (min-width: 1251px) {
+  .terminal-page { grid-template-columns: 184px minmax(0, 1fr) var(--sp-w, 340px) 300px; }
+}
+@media (max-width: 1250px) {
+  .side-resize-w { display: none; }
+}
+@media (max-width: 760px) {
+  .side-resize { display: none; }
+  .side-panel.sized .side-panel-body { height: auto !important; }
+}
+.side-panel.sized .side-panel-body { background: #1a1a1e; }

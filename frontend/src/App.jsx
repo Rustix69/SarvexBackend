@@ -2180,6 +2180,22 @@ const SIDE_TABS = {
   margin: 'Margin',
 }
 const SIDE_TABS_KEY = 'sx.sidepanel.v1'
+const SIDE_SIZE_KEY = 'sx.sidepanel.size.v1'
+const SIDE_W = { min: 260, max: 640 }
+const SIDE_H = { min: 160, max: 1400 }
+const clampSize = (value, { min, max }) => Math.max(min, Math.min(max, Math.round(value)))
+
+function loadSideSize() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIDE_SIZE_KEY) || 'null')
+    return {
+      w: Number.isFinite(saved?.w) ? clampSize(saved.w, SIDE_W) : null,
+      h: Number.isFinite(saved?.h) ? clampSize(saved.h, SIDE_H) : null,
+    }
+  } catch {
+    return { w: null, h: null }
+  }
+}
 
 function loadSideTabs() {
   try {
@@ -2199,6 +2215,59 @@ function SidePanelTabs({ book, fills, market, account }) {
   const [menuPos, setMenuPos] = useState({ left: 0, top: 0 })
   const addRef = useRef(null)
   const menuRef = useRef(null)
+  const panelRef = useRef(null)
+  const bodyRef = useRef(null)
+  const [size, setSize] = useState(loadSideSize)
+
+  const saveSize = (next) => {
+    setSize(next)
+    try { localStorage.setItem(SIDE_SIZE_KEY, JSON.stringify(next)) } catch { /* storage unavailable */ }
+  }
+  // The width is a CSS variable on the terminal grid, so the chart column takes whatever is left.
+  useEffect(() => {
+    const page = panelRef.current?.closest('.terminal-page')
+    if (!page) return undefined
+    if (size.w) page.style.setProperty('--sp-w', `${size.w}px`)
+    else page.style.removeProperty('--sp-w')
+    return () => page.style.removeProperty('--sp-w')
+  }, [size.w])
+  const currentWidth = () => panelRef.current?.getBoundingClientRect().width || 340
+  const currentHeight = () => bodyRef.current?.getBoundingClientRect().height || 400
+  // Drag handle: `axis` is 'w' (left edge, drag left to widen) or 'h' (bottom edge, drag down to grow).
+  const startDrag = (axis) => (event) => {
+    event.preventDefault()
+    const handle = event.currentTarget
+    handle.setPointerCapture?.(event.pointerId)
+    const startX = event.clientX
+    const startY = event.clientY
+    const startW = currentWidth()
+    const startH = currentHeight()
+    let last = size
+    const move = (e) => {
+      last = axis === 'w'
+        ? { ...size, w: clampSize(startW + (startX - e.clientX), SIDE_W) }
+        : { ...size, h: clampSize(startH + (e.clientY - startY), SIDE_H) }
+      setSize(last)
+    }
+    const up = () => {
+      handle.removeEventListener('pointermove', move)
+      handle.removeEventListener('pointerup', up)
+      handle.removeEventListener('pointercancel', up)
+      saveSize(last)
+    }
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', up)
+    handle.addEventListener('pointercancel', up)
+  }
+  const nudge = (axis) => (event) => {
+    const step = event.shiftKey ? 60 : 20
+    const sign = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : 0
+    if (!sign) return
+    event.preventDefault()
+    if (axis === 'w') saveSize({ ...size, w: clampSize(currentWidth() - sign * step, SIDE_W) })
+    else saveSize({ ...size, h: clampSize(currentHeight() + sign * step, SIDE_H) })
+  }
+  const resetSize = (axis) => saveSize(axis === 'w' ? { ...size, w: null } : { ...size, h: null })
 
   const save = (next) => {
     setTabs(next)
@@ -2226,7 +2295,18 @@ function SidePanelTabs({ book, fills, market, account }) {
   }, [adding])
 
   return (
-    <div className="side-panel">
+    <div className={size.h ? 'side-panel sized' : 'side-panel'} ref={panelRef}>
+      <div
+        className="side-resize side-resize-w"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize chart and side panel"
+        title="Drag to resize · double-click to reset"
+        tabIndex={0}
+        onPointerDown={(event) => startDrag('w')(event)}
+        onDoubleClick={() => resetSize('w')}
+        onKeyDown={(event) => nudge('w')(event)}
+      />
       <div className="side-tabs" role="tablist">
         {tabs.open.map((id) => (
           <span key={id} className={tabs.active === id ? 'side-tab active' : 'side-tab'}>
@@ -2252,9 +2332,20 @@ function SidePanelTabs({ book, fills, market, account }) {
           </span>
         ) : null}
       </div>
-      <div className="side-panel-body">
+      <div className="side-panel-body" ref={bodyRef} style={size.h ? { height: size.h } : undefined}>
         {tabs.active === 'book' ? book : <SideTabBody id={tabs.active} fills={fills} market={market} account={account} />}
       </div>
+      <div
+        className="side-resize side-resize-h"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize side panel height"
+        title="Drag to resize · double-click to reset"
+        tabIndex={0}
+        onPointerDown={(event) => startDrag('h')(event)}
+        onDoubleClick={() => resetSize('h')}
+        onKeyDown={(event) => nudge('h')(event)}
+      />
     </div>
   )
 }
