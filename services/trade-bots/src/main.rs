@@ -24,6 +24,8 @@ struct Config {
     tickers: Vec<String>,
     run_id: String,
     market_batch_size: usize,
+    topup_below_usdc: i64,
+    topup_every_rounds: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -200,10 +202,23 @@ impl Config {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(DEFAULT_MARKET_BATCH_SIZE)
             .clamp(1, 16);
+        // A bot whose spendable cash falls below this is credited `funding_usdc` again.
+        // Makers absorb every taker fill, so without this they drain and the book empties.
+        let topup_below_usdc = env::var("BOT_TOPUP_BELOW_USDC")
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(funding_usdc / 5)
+            .max(0);
+        let topup_every_rounds = env::var("BOT_TOPUP_EVERY_ROUNDS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(10);
         Ok(Self {
             rest_url,
             bot_count,
             funding_usdc,
+            topup_below_usdc,
+            topup_every_rounds,
             book_levels: bounded_book_levels(book_levels),
             interval: Duration::from_millis(interval_ms),
             rounds,
@@ -249,6 +264,9 @@ async fn run_worker(client: Client, config: Config) -> Result<()> {
         }
 
         round = round.saturating_add(1);
+        if config.topup_every_rounds > 0 && (round == 1 || round.is_multiple_of(config.topup_every_rounds)) {
+            top_up_bots(&client, &config, &bots, round).await;
+        }
         for bot in &bots {
             if let Err(error) = cancel_working_orders(&client, &config.rest_url, bot).await {
                 tracing::warn!(user = %bot.user_id, error = %error, "working-order refresh failed");
@@ -348,6 +366,59 @@ async fn provision_bots(client: &Client, config: &Config) -> Result<Vec<Bot>> {
     }
     tracing::info!(bots = bots.len(), "trade bots provisioned and funded");
     Ok(bots)
+}
+
+/// Credits any bot that is nearly out of cash. The idempotency key includes the
+/// round, so a retry in the same round cannot credit twice.
+async fn top_up_bots(client: &Client, config: &Config, bots: &[Bot], round: u64) {
+    let mut credited = 0_usize;
+    for bot in bots {
+        let cash = match client
+            .get(format!("{}/v1/account/balance", config.rest_url))
+            .bearer_auth(&bot.token)
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => match response.json::<serde_json::Value>().await {
+                Ok(body) => cash_micro_usdc(&body),
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        let Some(cash) = cash else { continue };
+        if !needs_top_up(cash, config.topup_below_usdc) {
+            continue;
+        }
+        let key = format!("trade-bot-topup:{}:{}:{round}", config.run_id, bot.user_id);
+        match post_json::<serde_json::Value>(
+            client,
+            &format!("{}/v1/demo/deposits/credit", config.rest_url),
+            Some(&bot.token),
+            Some(&key),
+            serde_json::json!(DepositRequest {
+                amount_usdc: config.funding_usdc,
+                note: "Sarvex trade bot top-up".to_owned(),
+            }),
+        )
+        .await
+        {
+            Ok(_) => credited += 1,
+            Err(error) => tracing::warn!(user = %bot.user_id, error = %error, "bot top-up failed"),
+        }
+    }
+    if credited > 0 {
+        tracing::info!(round, credited, "trade bots topped up");
+    }
+}
+
+/// `cash_micro_usdc` may arrive as a number or a string.
+fn cash_micro_usdc(body: &serde_json::Value) -> Option<i64> {
+    let value = body.get("cash_micro_usdc")?;
+    value.as_i64().or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+fn needs_top_up(cash_micro_usdc: i64, below_usdc: i64) -> bool {
+    cash_micro_usdc < below_usdc.saturating_mul(1_000_000)
 }
 
 async fn cancel_working_orders(client: &Client, rest_url: &str, bot: &Bot) -> Result<()> {
@@ -848,6 +919,16 @@ mod tests {
         assert_eq!(passive_bid_price(&market, 50, Some(&ask), 2), Some(29));
         assert_eq!(passive_ask_price(&market, 50, Some(&bid), 1), Some(67));
         assert_eq!(passive_ask_price(&market, 50, Some(&bid), 2), Some(69));
+    }
+
+    #[test]
+    fn top_up_triggers_below_the_threshold_only() {
+        assert!(needs_top_up(900_000, 20_000));
+        assert!(needs_top_up(19_999_999_999, 20_000));
+        assert!(!needs_top_up(20_000_000_000, 20_000));
+        assert_eq!(cash_micro_usdc(&serde_json::json!({"cash_micro_usdc": 5})), Some(5));
+        assert_eq!(cash_micro_usdc(&serde_json::json!({"cash_micro_usdc": "7"})), Some(7));
+        assert_eq!(cash_micro_usdc(&serde_json::json!({})), None);
     }
 
     #[test]
