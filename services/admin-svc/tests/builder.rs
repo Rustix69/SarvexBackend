@@ -231,6 +231,17 @@ async fn builder_lists_contracts_safely() {
     let (st, opts) = call(&app, "GET", "/admin/v1/listing/options", Some(&owner), None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(opts["events"].to_string().contains("XEV-ATEST-1"));
+    // Each event now lists its contracts (so the form can show them as already listed).
+    let event = opts["events"].as_array().unwrap().iter().find(|e| e["event_ticker"] == "XEV-ATEST-1").unwrap();
+    assert!(event["contracts"].as_array().unwrap().len() >= 12, "{event}");
+    // Copy from last event: the series' newest event, one contract per kind, strikes sorted.
+    let (st, last) = call(&app, "GET", "/admin/v1/series/SX-ATEST/last-event", Some(&owner), None).await;
+    assert_eq!(st, StatusCode::OK, "{last}");
+    assert_eq!(last["event"]["event_ticker"], "XEV-ATEST-1");
+    assert!(last["binary"]["meta"]["category"] == "Economics", "{last}");
+    assert!(last["strikes"].as_array().is_some(), "{last}");
+    let (st, _) = call(&app, "GET", "/admin/v1/series/SX-ATEST-GHOST-X/last-event", Some(&owner), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 
     cleanup(&pool).await;
 }

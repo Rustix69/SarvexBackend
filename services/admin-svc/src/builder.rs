@@ -151,6 +151,9 @@ pub struct ContractMeta {
     pub short_title: String,
     #[serde(default)]
     pub why_now: String,
+    /// The question with `{strike}` where the strike goes; lets "copy from last event" reuse it.
+    #[serde(default)]
+    pub question_template: String,
     pub encoding: Option<Encoding>,
     /// Extra columns (a workbook row, say); stored under `settlement_rule.workbook`.
     #[serde(default)]
@@ -324,6 +327,66 @@ pub fn payoff_rule(payoff: &PayoffDraft, d: i64) -> Result<Value, String> {
             }
             Ok(json!({"type":"categories","yes_values": vals}))
         }
+    }
+}
+
+/// A monthly `YYMON` code inside a ticker (not followed by a day), e.g. `USCPIYOY-26DEC` -> (2026, 12).
+pub fn ticker_month(t: &str) -> Option<(i32, u32)> {
+    const MONTHS: [&str; 12] = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
+    let b = t.as_bytes();
+    if b.len() < 5 {
+        return None;
+    }
+    for i in 0..=b.len() - 5 {
+        if i > 0 && b[i - 1].is_ascii_digit() {
+            continue;
+        }
+        if !(b[i].is_ascii_digit() && b[i + 1].is_ascii_digit()) {
+            continue;
+        }
+        let Some(m) = MONTHS.iter().position(|m| m.as_bytes() == &b[i + 2..i + 5]) else {
+            continue;
+        };
+        // A day code (`26DEC15`) is the daily format, handled by `ticker_date`.
+        if b.len() >= i + 7 && b[i + 5].is_ascii_digit() && b[i + 6].is_ascii_digit() {
+            continue;
+        }
+        let year: i32 = t[i..i + 2].parse().ok()?;
+        return Some((2000 + year, m as u32 + 1));
+    }
+    None
+}
+
+/// The close falls in the ticker's month (or on the first morning of the next one, like the daily rule).
+pub fn month_matches(year: i32, month: u32, close_at: DateTime<Utc>) -> bool {
+    let day = close_at.date_naive();
+    let same = |d: NaiveDate| d.year() == year && d.month() == month;
+    same(day) || day.pred_opt().is_some_and(same)
+}
+
+/// The strike a binary ticker carries: `SX-USCPIYOY-26DEC-T1.5` -> "1.5".
+pub fn ticker_strike(t: &str) -> Option<String> {
+    let rest = t.strip_prefix("SX-")?;
+    let at = rest.rfind("-T")?;
+    let k = &rest[at + 2..];
+    (!k.is_empty() && parse_dec(k).is_some()).then(|| k.to_string())
+}
+
+/// Reads a stored range `payoff_rule` back into ("above" | "below" | "between", inclusive).
+pub fn payoff_direction(rule: &Value, strike: Option<&str>) -> Option<(&'static str, Option<bool>)> {
+    if rule.get("type").and_then(Value::as_str) != Some("range") {
+        return None;
+    }
+    let div = rule.get("outcome_divider").and_then(Value::as_i64)?;
+    let (lo, hi) = (rule.get("lo").and_then(Value::as_i64), rule.get("hi").and_then(Value::as_i64));
+    let scaled = strike.and_then(|k| parse_dec(k)?.times(div)).and_then(|v| i64::try_from(v).ok());
+    match (lo, hi) {
+        (Some(lo), None) => Some(("above", scaled.map(|s| lo == s))),
+        (None, Some(hi)) => Some(("below", scaled.map(|s| hi == s))),
+        (Some(_), Some(_)) => Some(("between", None)),
+        _ => None,
     }
 }
 
@@ -577,6 +640,19 @@ pub fn check_contract(d: &ContractDraft, ctx: &Ctx) -> (Vec<Finding>, Option<Res
                     day
                 ),
             ));
+        }
+    }
+    if ticker_date(&d.ticker).is_none() {
+        if let Some((year, month)) = ticker_month(&d.ticker) {
+            if !month_matches(year, month, d.close_at) {
+                f.push(warn(
+                    "TICKER_MONTH_MISMATCH",
+                    format!(
+                        "The ticker says {year}-{month:02} but the contract closes on {} (UTC).",
+                        d.close_at.date_naive()
+                    ),
+                ));
+            }
         }
     }
     if !d.meta.category.is_empty() && !CATEGORIES.contains(&d.meta.category.as_str()) {
@@ -968,6 +1044,9 @@ pub async fn build(
             "encoding": Value::Object(encoding),
             "listing": {"source": source.label(), "operator": operator.username, "listed_at": now.to_rfc3339()},
         });
+        if !m.question_template.trim().is_empty() {
+            rule["question_template"] = json!(m.question_template.trim());
+        }
         if !m.extra.is_null() {
             rule["workbook"] = m.extra.clone();
         }
@@ -1070,7 +1149,10 @@ pub async fn create(
     Ok(Json(build(&state.pool, &operator, Source::Manual, &req, false).await?))
 }
 
-/// Series, events and categories the create form offers.
+/// Contracts per event the form shows as already listed.
+const OPTIONS_CONTRACTS_PER_EVENT: usize = 300;
+
+/// Series, events and categories the create form offers. Each event lists the contracts already in it.
 pub async fn options(
     State(state): State<AppState>,
     _operator: Operator,
@@ -1083,15 +1165,127 @@ pub async fn options(
     )
     .fetch_all(&state.pool)
     .await?;
+    let tickers: Vec<String> = events.iter().map(|r| r.get::<String, _>("event_ticker")).collect();
+    let contract_rows = sqlx::query(
+        "SELECT ticker, event_ticker, kind::text AS kind, state::text AS state, payoff_rule, close_at \
+         FROM refdata.contracts WHERE event_ticker = ANY($1) ORDER BY event_ticker, ticker",
+    )
+    .bind(&tickers)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut by_event: HashMap<String, Vec<Value>> = HashMap::new();
+    for r in &contract_rows {
+        let list = by_event.entry(r.get::<String, _>("event_ticker")).or_default();
+        if list.len() >= OPTIONS_CONTRACTS_PER_EVENT {
+            continue;
+        }
+        let ticker: String = r.get("ticker");
+        let strike = ticker_strike(&ticker);
+        let rule: Option<Value> = r.get("payoff_rule");
+        let dir = rule.as_ref().and_then(|v| payoff_direction(v, strike.as_deref()));
+        list.push(json!({
+            "ticker": ticker, "kind": r.get::<String,_>("kind"), "state": r.get::<String,_>("state"),
+            "payoff_rule": rule, "strike": strike,
+            "comparator": dir.map(|d| d.0), "inclusive": dir.and_then(|d| d.1),
+            "close_at": r.get::<Option<DateTime<Utc>>,_>("close_at"),
+        }));
+    }
     Ok(Json(json!({
         "categories": CATEGORIES,
         "reserved_series": RESERVED_SERIES,
         "series": series.iter().map(|r| json!({"series_ticker": r.get::<String,_>("series_ticker"), "title": r.get::<String,_>("title")})).collect::<Vec<_>>(),
-        "events": events.iter().map(|r| json!({
-            "event_ticker": r.get::<String,_>("event_ticker"), "series_ticker": r.get::<String,_>("series_ticker"),
-            "title": r.get::<String,_>("title"), "outcome_divider": r.get::<Option<i64>,_>("outcome_divider"),
-        })).collect::<Vec<_>>(),
+        "events": events.iter().map(|r| {
+            let et = r.get::<String,_>("event_ticker");
+            json!({
+                "event_ticker": et, "series_ticker": r.get::<String,_>("series_ticker"),
+                "title": r.get::<String,_>("title"), "outcome_divider": r.get::<Option<i64>,_>("outcome_divider"),
+                "contracts": by_event.get(&et).cloned().unwrap_or_default(),
+            })
+        }).collect::<Vec<_>>(),
         "year": Utc::now().year(),
+    })))
+}
+
+/// The newest event in a series with one contract per kind (terms and meta), for "copy from last event".
+pub async fn last_event(
+    State(state): State<AppState>,
+    _operator: Operator,
+    axum::extract::Path(series_ticker): axum::extract::Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let series = sqlx::query("SELECT series_ticker, title, description FROM refdata.series WHERE series_ticker = $1")
+        .bind(&series_ticker)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| ApiError::not_found("that series does not exist"))?;
+    let event = sqlx::query(
+        "SELECT event_ticker, title, description, expected_resolution_at, outcome_divider, outcome_step \
+         FROM refdata.events WHERE series_ticker = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&series_ticker)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| ApiError::not_found("that series has no events yet"))?;
+    let event_ticker: String = event.get("event_ticker");
+    let rows = sqlx::query(
+        "SELECT ticker, kind::text AS kind, state::text AS state, question, underlying, tick_size, min_price_ticks, \
+                max_price_ticks, divider, multiplier_micro_per_display_unit, max_order_size, position_limit_per_user, \
+                close_at, open_at, expected_resolution_at, settlement_source, settlement_rule, payoff_rule, payout_ticks \
+         FROM refdata.contracts WHERE event_ticker = $1 ORDER BY ticker",
+    )
+    .bind(&event_ticker)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut strikes: Vec<String> = rows
+        .iter()
+        .filter(|r| r.get::<String, _>("kind") == "BINARY")
+        .filter_map(|r| ticker_strike(&r.get::<String, _>("ticker")))
+        .collect();
+    strikes.sort_by(|a, b| {
+        let key = |s: &String| s.parse::<f64>().unwrap_or(f64::MAX);
+        key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let contract_json = |kind: &str| -> Option<Value> {
+        let r = rows.iter().find(|r| r.get::<String, _>("kind") == kind)?;
+        let ticker: String = r.get("ticker");
+        let rule: Option<Value> = r.get("payoff_rule");
+        let strike = ticker_strike(&ticker);
+        let dir = rule.as_ref().and_then(|v| payoff_direction(v, strike.as_deref()));
+        Some(json!({
+            "ticker": ticker, "kind": kind, "state": r.get::<String,_>("state"),
+            "question": r.get::<Option<String>,_>("question"),
+            "underlying": r.get::<Option<String>,_>("underlying"),
+            "tick_size": r.get::<i64,_>("tick_size"),
+            "min_price_ticks": r.get::<i64,_>("min_price_ticks"), "max_price_ticks": r.get::<i64,_>("max_price_ticks"),
+            "divider": r.get::<Option<i64>,_>("divider"),
+            "multiplier_micro_per_display_unit": r.get::<Option<i64>,_>("multiplier_micro_per_display_unit"),
+            "max_order_size": r.get::<i64,_>("max_order_size"),
+            "position_limit_per_user": r.get::<i64,_>("position_limit_per_user"),
+            "close_at": r.get::<Option<DateTime<Utc>>,_>("close_at"),
+            "open_at": r.get::<Option<DateTime<Utc>>,_>("open_at"),
+            "expected_resolution_at": r.get::<DateTime<Utc>,_>("expected_resolution_at"),
+            "settlement_source": r.get::<Option<String>,_>("settlement_source"),
+            "payout_ticks": r.get::<i64,_>("payout_ticks"),
+            "payoff_rule": rule, "comparator": dir.map(|d| d.0), "inclusive": dir.and_then(|d| d.1),
+            "strike": strike,
+            // category, subcategory, region, priority, encoding, question_template, ... as stored at listing time
+            "meta": r.get::<Value,_>("settlement_rule"),
+        }))
+    };
+    Ok(Json(json!({
+        "series": {
+            "series_ticker": series.get::<String,_>("series_ticker"), "title": series.get::<String,_>("title"),
+            "description": series.get::<Option<String>,_>("description"),
+        },
+        "event": {
+            "event_ticker": event_ticker, "title": event.get::<String,_>("title"),
+            "description": event.get::<Option<String>,_>("description"),
+            "expected_resolution_at": event.get::<DateTime<Utc>,_>("expected_resolution_at"),
+            "outcome_divider": event.get::<Option<i64>,_>("outcome_divider"),
+            "outcome_step": event.get::<Option<i64>,_>("outcome_step"),
+        },
+        "binary": contract_json("BINARY"),
+        "scalar": contract_json("SCALAR"),
+        "strikes": strikes,
     })))
 }
 
@@ -1136,11 +1330,59 @@ mod tests {
         d.multiplier_micro_per_display_unit = Some(100_000_000);
         d
     }
+    fn binary_with(ticker: &str, close: DateTime<Utc>) -> ContractDraft {
+        let mut b = binary();
+        b.ticker = ticker.into();
+        b.close_at = close;
+        b.expected_resolution_at = close;
+        b
+    }
     fn codes(f: &[Finding]) -> Vec<&'static str> {
         f.iter().map(|x| x.code).collect()
     }
     fn errors(f: &[Finding]) -> Vec<&'static str> {
         f.iter().filter(|x| x.severity == "error").map(|x| x.code).collect()
+    }
+
+    #[test]
+    fn monthly_ticker_codes_are_read_and_checked() {
+        assert_eq!(ticker_month("USCPIYOY-26DEC"), Some((2026, 12)));
+        assert_eq!(ticker_month("SX-USCPIYOY-26DEC-T1.5"), Some((2026, 12)));
+        // daily codes belong to ticker_date, not here
+        assert_eq!(ticker_month("SX-TEST-26DEC15-T4.25"), None);
+        assert_eq!(ticker_month("ABC"), None);
+        let b = binary_with("SX-USCPIYOY-26DEC-T1.5", dt(15));
+        assert!(!codes(&check_contract(&b, &ctx()).0).contains(&"TICKER_MONTH_MISMATCH"));
+        let mut early = b.clone();
+        early.close_at = Utc.with_ymd_and_hms(2027, 1, 1, 0, 30, 0).unwrap();
+        early.expected_resolution_at = early.close_at;
+        assert!(!codes(&check_contract(&early, &ctx()).0).contains(&"TICKER_MONTH_MISMATCH"));
+        let mut wrong = b.clone();
+        wrong.close_at = Utc.with_ymd_and_hms(2027, 1, 20, 12, 0, 0).unwrap();
+        wrong.expected_resolution_at = wrong.close_at;
+        assert!(codes(&check_contract(&wrong, &ctx()).0).contains(&"TICKER_MONTH_MISMATCH"));
+    }
+
+    #[test]
+    fn strikes_and_directions_are_read_back() {
+        assert_eq!(ticker_strike("SX-USCPIYOY-26DEC-T1.5").as_deref(), Some("1.5"));
+        assert_eq!(ticker_strike("SX-A-26DEC-T-0.5").as_deref(), Some("-0.5"));
+        assert_eq!(ticker_strike("SX-A-26DEC-Tabc"), None);
+        assert_eq!(ticker_strike("SXF-USCPIYOY-26DEC"), None);
+        let above = json!({"type":"range","lo":151,"hi":null,"outcome_divider":100});
+        assert_eq!(payoff_direction(&above, Some("1.5")), Some(("above", Some(false))));
+        let incl = json!({"type":"range","lo":150,"hi":null,"outcome_divider":100});
+        assert_eq!(payoff_direction(&incl, Some("1.5")), Some(("above", Some(true))));
+        let below = json!({"type":"range","lo":null,"hi":149,"outcome_divider":100});
+        assert_eq!(payoff_direction(&below, Some("1.5")), Some(("below", Some(false))));
+        assert_eq!(payoff_direction(&json!({"type":"categories"}), None), None);
+    }
+
+    #[test]
+    fn question_template_is_stored_in_the_rule_only_when_given() {
+        let m: ContractMeta = serde_json::from_value(json!({"category":"Economics","question_template":"Above {strike}?"})).unwrap();
+        assert_eq!(m.question_template, "Above {strike}?");
+        assert!(serde_json::from_value::<ContractMeta>(json!({})).unwrap().question_template.is_empty());
     }
 
     #[test]

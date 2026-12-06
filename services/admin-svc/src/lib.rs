@@ -118,6 +118,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/v1/contracts", get(contracts::list).post(builder::create))
         .route("/admin/v1/contracts/validate", post(builder::validate))
         .route("/admin/v1/listing/options", get(builder::options))
+        .route("/admin/v1/series/{ticker}/last-event", get(builder::last_event))
         .route("/admin/v1/contracts/{ticker}", get(contracts::detail))
         .route("/admin/v1/users", get(users::list))
         .route("/admin/v1/users/{user_id}", get(users::profile))
