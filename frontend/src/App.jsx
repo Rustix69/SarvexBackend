@@ -30,6 +30,8 @@ import {
 } from 'lucide-react'
 import { dispose as disposeKlineChart, init as initKlineChart, registerStyles } from 'klinecharts'
 import { contractsCatalog } from './contractsCatalog'
+import EventLadder from './EventLadder'
+import ProbabilityChart from './ProbabilityChart'
 import { buildKlineBars, futureMeta, futureConfigurationIssue, futureLimitPriceIssue, parseFutureInput } from './futures'
 import MatrixBackdrop from './vendor/MatrixBackdrop'
 import MidPriceChart from './vendor/chart/MidPriceChart'
@@ -80,6 +82,7 @@ const LIVE_PAGE_REFRESH_MS = 6000
 const MARKET_LIST_REFRESH_MS = 30000
 const FILL_PAGE_LIMIT = 500
 const FILL_HISTORY_LIMIT = 600
+const CHART_MODE_KEY = 'sarvex_binary_chart'
 const API_REQUEST_TIMEOUT_MS = 15000
 const SCALAR_KIND = 2
 const MARKET_SECTIONS = ['Trending', 'Economics', 'Finance', 'Crypto', 'Commodities', 'Climate', 'Geopolitics / Shipping']
@@ -389,6 +392,9 @@ function App() {
     if (maxSeq > 0) fillCursorRef.current[ticker] = String(maxSeq)
     return incoming
   }, [api])
+
+  // Public reads for the probability chart (candles, events, results); separate from the fill cursor.
+  const getPublic = useCallback((path) => api(path, { auth: false }), [api])
 
   const refreshPublic = useCallback(async ({ refreshMarkets = false } = {}) => {
     setError('')
@@ -964,6 +970,8 @@ function App() {
         <MarketDetail
           market={selectedMarket}
           watchlist={markets}
+          marketPrices={marketPrices}
+          getPublic={getPublic}
           onSelect={handleMarketSelect}
           pinnedTickers={pinnedTickers}
           onTogglePin={togglePinnedTicker}
@@ -2428,7 +2436,7 @@ function SideTabBody({ id, fills, market, account }) {
   return null
 }
 
-function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin, account }) {
+function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin, account }) {
   const bestBid = Number(orderbook?.bids?.[0]?.price_ticks || orderbook?.bids?.[0]?.priceTicks || 0)
   const bestAsk = Number(orderbook?.asks?.[0]?.price_ticks || orderbook?.asks?.[0]?.priceTicks || 0)
   const last = Number(fills?.[fills.length - 1]?.price_ticks || fills?.[fills.length - 1]?.priceTicks || bestAsk || bestBid || 50)
@@ -2437,6 +2445,14 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
   const [preset, setPreset] = useState(null)
   // The ticket's Yes/No choice also decides which side of the book is shown.
   const [outcome, setOutcome] = useState('YES')
+  // Which chart: the existing price & order-flow chart, or the probability chart. Remembered per browser.
+  const [chartMode, setChartMode] = useState(() => {
+    try { return localStorage.getItem(CHART_MODE_KEY) === 'probability' ? 'probability' : 'price' } catch { return 'price' }
+  })
+  const pickChartMode = (mode) => {
+    setChartMode(mode)
+    try { localStorage.setItem(CHART_MODE_KEY, mode) } catch { /* private mode */ }
+  }
   const pick = (next) => {
     setPreset({ ...next, key: Date.now() })
     document.querySelector('#trade-ticket')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -2462,9 +2478,17 @@ function MarketDetail({ market, watchlist, onSelect, orderbook, fills, position,
           <span><Activity size={15} /> {fills.length} recent fills</span>
         </div>
 
+        <div className="chart-mode-toggle" role="tablist" aria-label="Chart">
+          <button type="button" role="tab" aria-selected={chartMode === 'price'} className={chartMode === 'price' ? 'active' : ''} onClick={() => pickChartMode('price')}>Price &amp; order flow</button>
+          <button type="button" role="tab" aria-selected={chartMode === 'probability'} className={chartMode === 'probability' ? 'active' : ''} onClick={() => pickChartMode('probability')}>Probability</button>
+        </div>
         <section className="binary-chart-shell">
-          <BinaryCleanChart fills={fills} bestBid={bestBid} bestAsk={bestAsk} market={market} fallback={last} />
+          {chartMode === 'probability'
+            ? <ProbabilityChart market={market} markets={watchlist} prices={marketPrices} getPublic={getPublic} />
+            : <BinaryCleanChart fills={fills} bestBid={bestBid} bestAsk={bestAsk} market={market} fallback={last} />}
         </section>
+
+        <EventLadder market={market} markets={watchlist} prices={marketPrices} onSelect={onSelect} />
 
         <OracleDetails market={market} />
 
