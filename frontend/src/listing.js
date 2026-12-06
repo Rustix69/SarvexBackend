@@ -49,9 +49,11 @@ export function tickerOk(t) {
 // "4.25" -> { int: '425', scale: 2 }, or null when it is not a plain decimal number.
 function parseDecimal(text) {
   const t = String(text ?? '').trim()
-  if (!/^\d+(\.\d+)?$/.test(t)) return null
-  const [i, f = ''] = t.split('.')
-  return { n: BigInt(i + f), scale: f.length }
+  if (!/^-?\d+(\.\d+)?$/.test(t)) return null
+  const neg = t.startsWith('-')
+  const [i, f = ''] = (neg ? t.slice(1) : t).split('.')
+  const n = BigInt(i + f)
+  return { n: neg ? -n : n, scale: f.length }
 }
 
 export function decimalsOf(text) {
@@ -66,8 +68,9 @@ export function decimalsNeeded(strikes) {
 }
 
 const fmt = (n, scale) => {
-  const s = n.toString().padStart(scale + 1, '0')
-  return scale ? `${s.slice(0, -scale)}.${s.slice(-scale)}` : s
+  const neg = n < 0n
+  const s = (neg ? -n : n).toString().padStart(scale + 1, '0')
+  return `${neg && n !== 0n ? '-' : ''}${scale ? `${s.slice(0, -scale)}.${s.slice(-scale)}` : s}`
 }
 
 // From/To/Step as exact decimals (BigInt), so 1.0 + 0.3 gives exactly 1.3. Returns { values } or { error }.
@@ -88,7 +91,7 @@ export function strikeLadder(from, to, step, max = 200) {
 
 // Sort numerically using exact decimals.
 export function sortStrikes(list) {
-  const key = (t) => { const p = parseDecimal(t); return p ? p.n * 10n ** BigInt(8 - p.scale) : null }
+  const key = (t) => { const p = parseDecimal(t); return p ? p.n * 10n ** BigInt(Math.max(0, 8 - p.scale)) : null }
   return [...list].sort((x, y) => { const a = key(x), b = key(y); if (a === null || b === null) return 0; return a < b ? -1 : a > b ? 1 : 0 })
 }
 
@@ -107,7 +110,7 @@ export function strikeProblem(text, { decimals, taken = [], listed = [] }) {
 
 // Pulls the strike out of a binary ticker: SX-USCPIYOY-26DEC-T1.5 -> '1.5'.
 export function strikeFromTicker(ticker) {
-  const m = /-T([0-9.]+)$/.exec(String(ticker || ''))
+  const m = /-T(-?[0-9.]+)$/.exec(String(ticker || ''))
   return m ? m[1] : ''
 }
 
@@ -225,7 +228,7 @@ export function buildBody(f, d) {
     if (d.typed.length > 200) problems.push('At most 200 strikes in one batch.')
     if (d.rowProblems.some((m) => m && !m.startsWith('Already listed'))) problems.push('Fix the strikes marked in red.')
     for (const k of sortStrikes(d.typed)) {
-      if (scaled(k, outcomeDivider) === null) continue
+      if (decimalsOf(k) === null || decimalsOf(k) > d.decimals) continue
       contracts.push({
         ...common, ticker: `SX-${stem}-T${k}`, kind: 'BINARY', question: d.question.replace(/\{strike\}/g, k).trim(),
         tick_size: 1, min_price_ticks: 1, max_price_ticks: 99, divider: 100, payout_ticks: 100,

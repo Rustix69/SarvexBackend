@@ -141,3 +141,16 @@ test('copy from last event pre-fills the form and rolls the date', () => {
   assert.deepEqual(p.strikes.map((r) => r.k), ['2.5', '3', '3.5'])
   assert.equal(fromLastEvent({}), null)
 })
+
+test('negative strikes work for rate markets', () => {
+  assert.deepEqual(strikeLadder('-1.0', '0.5', '0.5').values, ['-1.0', '-0.5', '0.0', '0.5'])
+  assert.deepEqual(sortStrikes(['0.5', '-0.25', '-1']), ['-1', '-0.25', '0.5'])
+  assert.equal(strikeFromTicker('SX-FEDUB-26DEC-T-0.5'), '-0.5')
+  assert.equal(strikeProblem('-0.5', { decimals: 1, taken: ['-0.5'], listed: [] }), '')
+  assert.equal(decimalsNeeded(['-0.25', '1']), 2)
+  const neg = { ...BLANK, strikes: [{ id: 1, k: '-0.5' }, { id: 2, k: '0.5' }], type: 'binary' }
+  const { body, problems } = buildBody(neg, deriveListing(neg, OPTS))
+  assert.deepEqual(problems, [])
+  assert.deepEqual(body.contracts.map((c) => c.ticker), ['SX-USCPIYOY-26DEC-T-0.5', 'SX-USCPIYOY-26DEC-T0.5'])
+  assert.equal(body.contracts[0].payoff.strike, '-0.5')
+})
