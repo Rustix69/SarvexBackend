@@ -2702,3 +2702,70 @@ button.side-item:hover span { color: #fff; }
   .side-panel.sized .side-panel-body { height: auto !important; }
 }
 .side-panel.sized .side-panel-body { background: #1a1a1e; }
+/* Strike ladder for one event, with the market-implied result (EventLadder.jsx). */
+.event-ladder { margin-top: 20px; border: 1px solid #2d2d33; border-radius: 3px; background: #1a1a1e; color: #f1eff5; }
+.event-ladder-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding: 16px; border-bottom: 1px solid #2d2d33; }
+.event-ladder-head > div { display: grid; gap: 4px; }
+.event-ladder-kicker { color: #88878f; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.event-ladder-head strong { font-size: 30px; line-height: 1.1; }
+.event-ladder-head small { color: #88878f; }
+.event-ladder-dist { width: min(260px, 45%); height: 64px; }
+.event-ladder-dist rect { fill: #7653d8; }
+.event-ladder-dist line { stroke: #38383f; }
+.event-ladder-note { margin: 0; padding: 8px 16px; color: #aaa9b1; font-size: 13px; border-bottom: 1px solid #2d2d33; }
+.event-ladder-rows { display: grid; }
+.event-ladder-row { display: grid; grid-template-columns: 1fr 70px 110px 110px; gap: 12px; align-items: center; width: 100%; padding: 12px 16px; border: 0; border-bottom: 1px solid #2d2d33; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.event-ladder-row:last-child { border-bottom: 0; }
+.event-ladder-row:hover, .event-ladder-row.active { background: #242429; }
+.event-ladder-row.active span { font-weight: 700; }
+.event-ladder-row b { font-size: 20px; text-align: right; }
+.event-ladder-row em { font-style: normal; font-weight: 700; text-align: center; padding: 8px 0; border-radius: 999px; border: 1px solid #38383f; }
+.event-ladder-row em.yes { color: #5fd4c5; }
+.event-ladder-row em.no { color: #ff80ac; }
+@media (max-width: 720px) { .event-ladder-row { grid-template-columns: 1fr 60px; } .event-ladder-row em { display: none; } .event-ladder-head { flex-direction: column; align-items: stretch; } .event-ladder-dist { width: 100%; } }
+
+/* Chart switch above the binary chart, and the probability chart (ProbabilityChart.jsx). */
+.chart-mode-toggle { display: inline-flex; gap: 4px; margin: 18px 0 8px; padding: 4px; border: 1px solid #2d2d33; border-radius: 999px; background: #1a1a1e; }
+.chart-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 14px; background: transparent; color: #aaa9b1; font: 700 13px "Merriweather", Georgia, serif; cursor: pointer; }
+.chart-mode-toggle button.active { background: #7653d8; color: #fff; }
+.prob-chart { border: 1px solid #2d2d33; border-radius: 3px; background: #1a1a1e; color: #f1eff5; padding: 16px 16px 8px; min-height: 430px; }
+.prob-chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.prob-chart-head > div:first-child { display: grid; gap: 4px; min-height: 62px; align-content: start; }
+.prob-chart-kicker { color: #88878f; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.prob-chart-head strong { font-size: 32px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.prob-chart-head small { color: #88878f; }
+.prob-chart-head small.up { color: #5fd4c5; }
+.prob-chart-head small.down { color: #ff80ac; }
+.prob-chart-controls { display: grid; justify-items: end; gap: 8px; }
+.prob-seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: #242429; }
+.prob-seg button { border: 0; border-radius: 999px; padding: 5px 12px; background: transparent; color: #aaa9b1; font: 700 12px "Merriweather", Georgia, serif; cursor: pointer; }
+.prob-seg button.active { background: #3a3a42; color: #fff; }
+.prob-chart-ranges { display: flex; gap: 2px; }
+.prob-chart-ranges button { border: 0; background: transparent; color: #88878f; font: 700 12px "Merriweather", Georgia, serif; padding: 4px 8px; cursor: pointer; border-radius: 4px; }
+.prob-chart-ranges button.active { color: #f1eff5; background: #242429; }
+.prob-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 2px; color: #aaa9b1; font-size: 13px; }
+.prob-legend span, .prob-legend button { display: inline-flex; align-items: center; gap: 7px; }
+.prob-legend button { border: 1px solid #2d2d33; border-radius: 999px; background: transparent; color: #dedce5; font: 600 12px "Merriweather", Georgia, serif; padding: 4px 10px; cursor: pointer; }
+.prob-legend button b { color: #fff; }
+.prob-legend button.off { opacity: .4; }
+.prob-legend i.line { width: 14px; height: 3px; border-radius: 2px; }
+.prob-legend i.square { width: 8px; height: 8px; border: 2px solid; }
+.prob-legend i.dash { width: 0; height: 12px; border-left: 1px dashed #88878f; }
+.prob-plot { position: relative; }
+.prob-plot svg { width: 100%; height: auto; display: block; }
+.prob-plot .grid { stroke: #2d2d33; stroke-dasharray: 2 4; }
+.prob-plot .axis { fill: #88878f; font-size: 12px; font-variant-numeric: tabular-nums; }
+.prob-plot .today { stroke: #5a5a63; stroke-dasharray: 3 3; }
+.prob-plot .today-label { fill: #aaa9b1; font-size: 11px; font-weight: 700; }
+.prob-plot .cursor { stroke: #5a5a63; }
+.prob-plot .watermark { fill: #ffffff; opacity: .16; font: 700 22px "Merriweather", Georgia, serif; }
+.prob-plot .pulse { transform-box: fill-box; transform-origin: center; animation: probPulse 1.8s ease-out infinite; }
+@keyframes probPulse { from { transform: scale(1); opacity: .8; } to { transform: scale(3); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .prob-plot .pulse { animation: none; } }
+.prob-tip { position: absolute; top: 24px; pointer-events: none; min-width: 170px; max-width: 280px; padding: 8px 10px; border: 1px solid #38383f; border-radius: 6px; background: #121215; box-shadow: 0 6px 18px rgba(0,0,0,.45); font-size: 12px; }
+.prob-tip-title { color: #88878f; margin-bottom: 4px; }
+.prob-tip-row { display: grid; grid-template-columns: 8px 1fr auto; gap: 8px; align-items: center; padding: 2px 0; }
+.prob-tip-row i { width: 8px; height: 8px; border-radius: 50%; }
+.prob-tip-row b { font-variant-numeric: tabular-nums; }
+.prob-chart-empty { display: grid; place-items: center; height: 320px; color: #88878f; text-align: center; }
+@media (max-width: 720px) { .prob-chart-head { flex-direction: column; } .prob-chart-controls { justify-items: start; } }
