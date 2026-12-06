@@ -122,3 +122,13 @@ html, body { background: #111113; margin: 0; }
 .adm-field input, .adm-field select { padding:8px 10px; background:var(--card); color:inherit; border:1px solid var(--line); border-radius:3px; font:inherit; }
 .adm-wide-input { min-width:0; }
 .adm-sev-info { color:var(--text2); }
+
+/* Create contracts: strike ladder rows */
+.adm-h3 { margin: 16px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; }
+.adm-strikes { display: grid; gap: 6px; margin: 6px 0 10px; }
+.adm-strike-row { display: grid; grid-template-columns: 110px minmax(0, 1fr) minmax(0, 1.6fr) 34px; gap: 10px; align-items: center; }
+.adm-strike-row.locked { grid-template-columns: 110px minmax(0, 1fr) 60px; opacity: .75; }
+.adm-strike-row .adm-strike-k { font-weight: 600; padding: 0 8px; }
+.adm-strike-row.bad input { border-color: #d6455d; }
+.adm-strike-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) { .adm-strike-row { grid-template-columns: 90px minmax(0, 1fr) 34px; } .adm-strike-row span:nth-of-type(2) { display: none; } }

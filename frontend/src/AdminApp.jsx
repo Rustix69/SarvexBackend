@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import './AdminApp.css'
+import { buildBody, deriveListing, fromLastEvent, scaled, sortStrikes, strikeLadder, suggestSeriesCode } from './listing.js'
 
 // Operator console at /admin. Talks to admin-svc (/admin/v1/*), never to the trader API.
 const env = import.meta.env
@@ -1062,81 +1063,13 @@ function Analytics({ token, onSignOut }) {
   )
 }
 
-// Exact decimal scaling without floats: "4.25" x 100 = 425, or null when it would round.
-function scaled(text, factor) {
-  const t = String(text ?? '').trim()
-  if (!/^\d+(\.\d+)?$/.test(t)) return null
-  const [i, f = ''] = t.split('.')
-  const prod = BigInt(i + f) * BigInt(factor)
-  const den = 10n ** BigInt(f.length)
-  return prod % den === 0n ? Number(prod / den) : null
-}
-
 const BLANK_FORM = {
-  type: 'pair', eventMode: 'new', eventTicker: '', eventTitle: '', seriesMode: 'new', seriesTicker: '', seriesTitle: '', existingEvent: '', existingSeries: '',
-  decimals: '2', stem: '', question: '', comparator: 'above', inclusive: false, strikes: '',
+  type: 'pair', eventMode: 'new', eventTicker: '', eventEdit: false, eventTitle: '', titleEdited: false, period: 'monthly',
+  seriesMode: 'existing', seriesTicker: '', seriesTitle: '', existingEvent: '', existingSeries: '',
+  decimalsOverride: '', question: '', questionEdited: false, unit: '', comparator: 'above', inclusive: false,
+  strikes: [{ id: 1, k: '' }], genFrom: '', genTo: '', genStep: '',
   closeAt: '', tz: 'utc', resolveAt: '', source: '', category: 'Economics', subcategory: '', region: 'Global', priority: 'P2', shortTitle: '', whyNow: '',
   underlying: '', bandMin: '', bandMax: '', unitDivider: '100', usdPerUnit: '', maxOrder: '100000', posLimit: '250000', state: 'OPEN',
-}
-
-function toUtcIso(local, tz) {
-  if (!local) return ''
-  const d = tz === 'utc' ? new Date(`${local}:00Z`) : new Date(local)
-  return Number.isNaN(d.getTime()) ? '' : d.toISOString()
-}
-
-// Turns the form into the API body, or says what is missing.
-function buildBody(f, options) {
-  const problems = []
-  const need = (v, what) => { if (!String(v ?? '').trim()) problems.push(`Fill in ${what}.`) }
-  const wantsBinary = f.type !== 'future'
-  const wantsFuture = f.type === 'future' || f.type === 'pair'
-  const closeAt = toUtcIso(f.closeAt, f.tz)
-  const resolveAt = toUtcIso(f.resolveAt || f.closeAt, f.tz)
-  if (!closeAt) problems.push('Pick the close time.')
-  need(f.stem, 'the ticker stem, for example USCPIYOY-26DEC'); need(f.source, 'the settlement source')
-  if (f.eventMode === 'new') { need(f.eventTicker, 'the event ticker'); need(f.eventTitle, 'the event title') } else need(f.existingEvent, 'the event')
-  if (f.seriesMode === 'new') { need(f.seriesTicker, 'the series ticker'); need(f.seriesTitle, 'the series title') } else need(f.existingSeries, 'the series')
-  const outcomeDivider = 10 ** Number(f.decimals)
-  const eventKey = f.eventMode === 'new' ? f.eventTicker.trim() : f.existingEvent
-  const existing = options?.events?.find((e) => e.event_ticker === f.existingEvent)
-  const seriesKey = f.eventMode === 'existing' && existing ? existing.series_ticker : f.seriesMode === 'new' ? f.seriesTicker.trim() : f.existingSeries
-  const common = {
-    event_ticker: eventKey, series_ticker: seriesKey, state: f.state, close_at: closeAt, expected_resolution_at: resolveAt,
-    settlement_source: f.source.trim(), max_order_size: Number(f.maxOrder), position_limit_per_user: Number(f.posLimit),
-    meta: { category: f.category, subcategory: f.subcategory.trim(), region: f.region.trim(), priority: f.priority.trim(), short_title: f.shortTitle.trim(), why_now: f.whyNow.trim(), pair_id: f.type === 'pair' ? f.stem.trim() : '' },
-  }
-  const contracts = []
-  if (wantsBinary) {
-    need(f.question, 'the question (use {strike} where the number goes)')
-    const strikes = f.strikes.split(',').map((x) => x.trim()).filter(Boolean)
-    if (strikes.length === 0) problems.push('Enter at least one strike, separated by commas.')
-    for (const k of strikes) {
-      if (scaled(k, outcomeDivider) === null) problems.push(`Strike ${k} needs more decimals than ${f.decimals} allow.`)
-      contracts.push({
-        ...common, ticker: `SX-${f.stem.trim()}-T${k}`, kind: 'BINARY', question: f.question.replace(/\{strike\}/g, k).trim(),
-        tick_size: 1, min_price_ticks: 1, max_price_ticks: 99, divider: 100, payout_ticks: 100,
-        payoff: { type: f.comparator, strike: k, inclusive: f.inclusive },
-        meta: { ...common.meta, encoding: { divider: 100, decimals: 2, suffix: '¢' } },
-      })
-    }
-  }
-  if (wantsFuture) {
-    need(f.underlying, 'what the future measures (underlying)')
-    const dv = Number(f.unitDivider)
-    const lo = scaled(f.bandMin, dv), hi = scaled(f.bandMax, dv), usd = scaled(f.usdPerUnit, 1_000_000)
-    if (lo === null || hi === null) problems.push('Enter the price band in display units, with no more decimals than the divider allows.')
-    if (usd === null) problems.push('Enter the US$ value of one display unit, for example 100.')
-    contracts.push({
-      ...common, ticker: `SXF-${f.stem.trim()}`, kind: 'SCALAR', underlying: f.underlying.trim(), tick_size: 1,
-      min_price_ticks: lo ?? 0, max_price_ticks: hi ?? 0, divider: dv, multiplier_micro_per_display_unit: usd ?? 0,
-      meta: { ...common.meta, encoding: { divider: dv, decimals: String(dv).length - 1 } },
-    })
-  }
-  const body = { contracts }
-  if (f.seriesMode === 'new' && f.eventMode === 'new') body.series = { series_ticker: f.seriesTicker.trim(), title: f.seriesTitle.trim() }
-  if (f.eventMode === 'new') body.event = { event_ticker: eventKey, series_ticker: seriesKey, title: f.eventTitle.trim(), expected_resolution_at: resolveAt, outcome_divider: outcomeDivider }
-  return { body, problems }
 }
 
 function L({ label, children }) {
@@ -1152,12 +1085,40 @@ function CreateContracts({ token, operator, onSignOut }) {
   const [anyway, setAnyway] = useState(false)
   const [done, setDone] = useState(null)
   const [json, setJson] = useState(false)
+  const [genError, setGenError] = useState('')
+  const nextId = useRef(2)
   useEffect(() => {
     api('/admin/v1/listing/options', { token }).then(setOptions).catch((err) => { if (err.status === 401) onSignOut() })
   }, [token, onSignOut])
-  const set = (k) => (e) => { setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }); setResult(null); setDone(null); setAnyway(false) }
+  const reset = () => { setResult(null); setDone(null); setAnyway(false) }
+  const patch = (changes) => { setF((prev) => ({ ...prev, ...changes })); reset() }
+  const set = (k) => (e) => patch({ [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
+  const setRow = (id, k) => patch({ strikes: f.strikes.map((r) => (r.id === id ? { ...r, k } : r)) })
+  const addRow = () => patch({ strikes: [...f.strikes, { id: nextId.current++, k: '' }] })
+  const removeRow = (id) => patch({ strikes: f.strikes.length > 1 ? f.strikes.filter((r) => r.id !== id) : [{ id: nextId.current++, k: '' }] })
+  const generate = () => {
+    const r = strikeLadder(f.genFrom, f.genTo, f.genStep)
+    if (r.error) { setGenError(r.error); return }
+    setGenError('')
+    patch({ strikes: r.values.map((k) => ({ id: nextId.current++, k })) })
+  }
+  const [copyNote, setCopyNote] = useState('')
+  const copyLast = async () => {
+    setCopyNote('')
+    try {
+      const last = await api(`/admin/v1/series/${encodeURIComponent(f.existingSeries)}/last-event`, { token })
+      const next = fromLastEvent(last, f.period)
+      if (!next) { setCopyNote('That series has no contracts to copy from.'); return }
+      patch(next)
+      setCopyNote(`Copied from ${last.event.event_ticker}. The close time moved one ${f.period === 'daily' ? 'day' : 'month'} on; check the date, strikes and band.`)
+    } catch (err) {
+      if (err.status === 401) onSignOut()
+      else setCopyNote(err.status === 404 ? 'That series has no events yet, so there is nothing to copy.' : err.message)
+    }
+  }
   const canWrite = operator?.role === 'OWNER' || operator?.role === 'OPERATOR'
-  const { body, problems } = buildBody(f, options)
+  const d = deriveListing(f, options)
+  const { body, problems } = buildBody(f, d)
   const post = async (path) => {
     setBusy(true); setError('')
     try { return await api(path, { method: 'POST', token, body: { ...body, accept_warnings: anyway } }) }
@@ -1170,6 +1131,10 @@ function CreateContracts({ token, operator, onSignOut }) {
   const hasErrors = result && result.errors.length > 0
   const needsAck = result && result.warnings > 0
   const toCreate = result ? result.reports.filter((r) => r.outcome === 'create').length : 0
+  const newSeries = f.seriesMode === 'new' && f.eventMode === 'new'
+  const seriesTaken = newSeries && d.seriesKey && series.some((x) => x.series_ticker === d.seriesKey)
+  const reserved = (options?.reserved_series || []).includes(d.seriesKey)
+  const periodLabel = f.period === 'daily' ? 'Daily (26DEC15)' : 'Monthly (26DEC)'
   return (
     <>
       <h1 className="adm-h1">Create contracts</h1>
@@ -1190,27 +1155,50 @@ function CreateContracts({ token, operator, onSignOut }) {
         </div>
       </section>
       <section className="adm-card">
-        <h2>2. Event and series</h2>
+        <h2>2. Series and event</h2>
         <div className="adm-form">
-          <L label="Event"><select value={f.eventMode} onChange={set('eventMode')}><option value="new">Create a new event</option><option value="existing">Use an existing event</option></select></L>
+          <L label="Event"><select value={f.eventMode} onChange={set('eventMode')}><option value="new">Create a new event</option><option value="existing">Add to an existing event</option></select></L>
           {f.eventMode === 'existing'
             ? <L label="Existing event"><select value={f.existingEvent} onChange={set('existingEvent')}><option value="">Choose…</option>{events.map((e) => <option key={e.event_ticker} value={e.event_ticker}>{e.event_ticker} — {e.title}</option>)}</select></L>
             : <>
-              <L label="Event ticker"><input value={f.eventTicker} onChange={set('eventTicker')} placeholder="XEV-AUTO-CPI-26DEC" /></L>
-              <L label="Event title"><input value={f.eventTitle} onChange={set('eventTitle')} placeholder="US CPI, December 2026" /></L>
-              <L label="Strike decimals"><select value={f.decimals} onChange={set('decimals')}>{[0, 1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}</select></L>
-              <L label="Series"><select value={f.seriesMode} onChange={set('seriesMode')}><option value="new">Create a new series</option><option value="existing">Use an existing series</option></select></L>
-              {f.seriesMode === 'existing'
-                ? <L label="Existing series"><select value={f.existingSeries} onChange={set('existingSeries')}><option value="">Choose…</option>{series.filter((s) => !(options?.reserved_series || []).includes(s.series_ticker)).map((s) => <option key={s.series_ticker} value={s.series_ticker}>{s.series_ticker} — {s.title}</option>)}</select></L>
-                : <><L label="Series ticker"><input value={f.seriesTicker} onChange={set('seriesTicker')} placeholder="SX-AUTO-CPI" /></L><L label="Series title"><input value={f.seriesTitle} onChange={set('seriesTitle')} placeholder="Automated CPI markets" /></L></>}
+              <L label="Series"><select value={f.seriesMode === 'new' ? '__new' : f.existingSeries} onChange={(e) => (e.target.value === '__new' ? patch({ seriesMode: 'new' }) : patch({ seriesMode: 'existing', existingSeries: e.target.value }))}>
+                <option value="">Choose…</option>
+                {series.filter((x) => !(options?.reserved_series || []).includes(x.series_ticker)).map((x) => <option key={x.series_ticker} value={x.series_ticker}>{x.series_ticker} — {x.title}</option>)}
+                <option value="__new">+ New series…</option>
+              </select></L>
+              {newSeries && <>
+                <L label="Series title (typed once)"><input value={f.seriesTitle} onChange={set('seriesTitle')} placeholder="US CPI YoY" /></L>
+                <L label={`Series ticker${f.seriesTicker ? '' : ' (suggested)'}`}><input value={f.seriesTicker} onChange={(e) => patch({ seriesTicker: e.target.value.toUpperCase() })} placeholder={suggestSeriesCode(f.seriesTitle) || 'USCPIYOY'} /></L>
+              </>}
+              <L label="Period"><select value={f.period} onChange={set('period')}><option value="monthly">Monthly (26DEC)</option><option value="daily">Daily (26DEC15)</option></select></L>
+              <L label="Strike decimals (auto from your strikes)"><select value={f.decimalsOverride} onChange={set('decimalsOverride')}><option value="">Auto: {d.decimals}</option>{[0, 1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}</select></L>
             </>}
         </div>
+        {f.eventMode === 'existing' && d.existing && (
+          <p className="adm-muted adm-small">Series <strong>{d.seriesKey}</strong>{d.seriesTitle ? ` — ${d.seriesTitle}` : ''}. Strike decimals are locked to {d.decimals} to match this event. {d.listed.length ? `Already listed: ${sortStrikes(d.listed).join(', ')}.` : ''}</p>
+        )}
+        {f.eventMode === 'new' && (
+          <div className="adm-form">
+            <L label={`Event ticker (${periodLabel})`}>
+              {f.eventEdit
+                ? <input value={f.eventTicker} onChange={(e) => patch({ eventTicker: e.target.value.toUpperCase() })} placeholder="USCPIYOY-26DEC" />
+                : <input value={d.eventKey} readOnly placeholder="Pick a series and a close date" />}
+            </L>
+            <label className="adm-check"><input type="checkbox" checked={f.eventEdit} onChange={(e) => patch({ eventEdit: e.target.checked, eventTicker: e.target.checked ? d.eventKey : '' })} /> Edit the event ticker</label>
+            <L label="Event title"><input value={d.eventTitle} onChange={(e) => patch({ eventTitle: e.target.value, titleEdited: true })} placeholder="US CPI YoY — December 2026" /></L>
+          </div>
+        )}
+        {f.eventMode === 'new' && f.seriesMode === 'existing' && f.existingSeries && (
+          <div className="adm-row"><button type="button" className="adm-ghost" onClick={copyLast}>Copy from last event</button>{copyNote && <span className="adm-muted adm-small">{copyNote}</span>}</div>
+        )}
+        {d.renamed && <p className="adm-muted adm-small">That event ticker was taken, so <strong>{d.renamed}</strong> is used instead.</p>}
+        {seriesTaken && <p className="adm-error" role="alert">The series {d.seriesKey} already exists. Pick it from the list instead.</p>}
+        {reserved && <p className="adm-error" role="alert">{d.seriesKey} is a reserved seed series.</p>}
         <p className="adm-muted adm-small">The seed series XLSX-STANDARD and XLSX-REGIONAL are rewritten on every deploy, so they are not offered.</p>
       </section>
       <section className="adm-card">
         <h2>3. Terms</h2>
         <div className="adm-form">
-          <L label="Ticker stem"><input value={f.stem} onChange={set('stem')} placeholder="USCPIYOY-26DEC" /></L>
           <L label="Closes at"><input type="datetime-local" value={f.closeAt} onChange={set('closeAt')} /></L>
           <L label="Time zone of that"><select value={f.tz} onChange={set('tz')}><option value="utc">UTC</option><option value="local">My browser time</option></select></L>
           <L label="Result known by (blank = same as close)"><input type="datetime-local" value={f.resolveAt} onChange={set('resolveAt')} /></L>
@@ -1221,12 +1209,39 @@ function CreateContracts({ token, operator, onSignOut }) {
           <L label="Priority"><input value={f.priority} onChange={set('priority')} /></L>
           <L label="Short title"><input value={f.shortTitle} onChange={set('shortTitle')} /></L>
         </div>
-        {f.type !== 'future' && <div className="adm-form">
-          <L label="Question (put {strike} where the number goes)"><input className="adm-wide-input" value={f.question} onChange={set('question')} placeholder="Will US CPI YoY be above {strike}% in December 2026?" /></L>
-          <L label="Wins when the result is"><select value={f.comparator} onChange={set('comparator')}><option value="above">above the strike</option><option value="below">below the strike</option></select></L>
-          <label className="adm-check"><input type="checkbox" checked={f.inclusive} onChange={set('inclusive')} /> includes the strike itself (“or equal”)</label>
-          <L label="Strikes, separated by commas"><input value={f.strikes} onChange={set('strikes')} placeholder="3.0, 3.2, 3.4" /></L>
-        </div>}
+        {f.type !== 'future' && <>
+          <div className="adm-form">
+            <L label="Wins when the result is"><select value={f.comparator} onChange={set('comparator')}><option value="above">above the strike</option><option value="below">below the strike</option></select></L>
+            <label className="adm-check"><input type="checkbox" checked={f.inclusive} onChange={set('inclusive')} /> includes the strike itself (“or equal”)</label>
+            <L label="Strike unit (shown in the question)"><input value={f.unit} onChange={set('unit')} placeholder="%" maxLength={8} /></L>
+          </div>
+          <div className="adm-form">
+            <L label="Question (the strike goes where {strike} is)"><input className="adm-wide-input" value={d.question} onChange={(e) => patch({ question: e.target.value, questionEdited: true })} /></L>
+          </div>
+          <h3 className="adm-h3">Strikes</h3>
+          <div className="adm-form">
+            <L label="From"><input value={f.genFrom} onChange={set('genFrom')} placeholder="1.0" /></L>
+            <L label="To"><input value={f.genTo} onChange={set('genTo')} placeholder="3.0" /></L>
+            <L label="Step"><input value={f.genStep} onChange={set('genStep')} placeholder="0.5" /></L>
+            <button type="button" className="adm-ghost" onClick={generate}>Generate rows</button>
+          </div>
+          {genError && <p className="adm-error" role="alert">{genError}</p>}
+          <div className="adm-strikes">
+            {d.listed.length > 0 && sortStrikes(d.listed).map((k) => (
+              <div className="adm-strike-row locked" key={`l${k}`}><span className="adm-strike-k">{k}</span><span className="adm-muted adm-small">SX-{d.eventKey}-T{k}</span><span className="adm-muted adm-small">listed</span></div>
+            ))}
+            {f.strikes.map((r, i) => (
+              <div className={d.rowProblems[i] && !d.rowProblems[i].startsWith('Already') ? 'adm-strike-row bad' : 'adm-strike-row'} key={r.id}>
+                <input aria-label={`Strike ${i + 1}`} value={r.k} onChange={(e) => setRow(r.id, e.target.value)} placeholder="1.5" inputMode="decimal" />
+                <span className="adm-muted adm-small">{r.k.trim() ? `SX-${d.eventKey || '…'}-T${r.k.trim()}` : ''}</span>
+                <span className={d.rowProblems[i] ? (d.rowProblems[i].startsWith('Already') ? 'adm-muted adm-small' : 'adm-error adm-small') : 'adm-muted adm-small'}>{d.rowProblems[i] || (r.k.trim() ? d.question.replace(/\{strike\}/g, r.k.trim()) : '')}</span>
+                <button type="button" className="adm-ghost" aria-label={`Remove strike ${i + 1}`} onClick={() => removeRow(r.id)}>✕</button>
+              </div>
+            ))}
+            <button type="button" className="adm-ghost" onClick={addRow} disabled={f.strikes.length >= 200}>+ Add strike</button>
+            <span className="adm-muted adm-small"> {d.typed.length} strike{d.typed.length === 1 ? '' : 's'} (limit 200). They are listed in ladder order.</span>
+          </div>
+        </>}
         {f.type !== 'binary' && <div className="adm-form">
           <L label="Future measures"><input value={f.underlying} onChange={set('underlying')} placeholder="US CPI YoY (%), December 2026" /></L>
           <L label="Display units per whole number"><select value={f.unitDivider} onChange={set('unitDivider')}>{[1, 10, 100, 1000, 10000].map((n) => <option key={n}>{n}</option>)}</select></L>
@@ -1247,7 +1262,7 @@ function CreateContracts({ token, operator, onSignOut }) {
         {problems.length > 0 && <ul className="adm-attn">{problems.slice(0, 6).map((p) => <li key={p} className="adm-sev-info">{p}</li>)}</ul>}
         {error && <p className="adm-error" role="alert">{error}</p>}
         <div className="adm-row">
-          <button disabled={busy || !canWrite || problems.length > 0} onClick={check}>{busy ? 'Working…' : 'Check these contracts'}</button>
+          <button disabled={busy || !canWrite || problems.length > 0 || seriesTaken || reserved} onClick={check}>{busy ? 'Working…' : 'Check these contracts'}</button>
           {result && !hasErrors && toCreate > 0 && <>
             {needsAck && <label className="adm-check"><input type="checkbox" checked={anyway} onChange={(e) => setAnyway(e.target.checked)} /> List anyway, I read the {result.warnings} warning(s)</label>}
             <button disabled={busy || (needsAck && !anyway)} onClick={list}>List {toCreate} contract{toCreate === 1 ? '' : 's'}</button>
