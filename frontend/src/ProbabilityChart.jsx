@@ -101,6 +101,9 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
     return { ...s, cents: p == null ? null : Math.max(1, Math.min(99, Math.round(Number(p)))) }
   })
   const multi = ladder.length >= 2
+  // Events without two parseable strikes still get the Strikes tab: it shows this contract's own line.
+  const own = multi ? ladder : [{ market, strike: 0, comparator: 'above', text: '', prefix: '', suffix: '', cents: (() => { const p = prices?.[market.ticker]; return p == null ? null : Math.max(1, Math.min(99, Math.round(Number(p)))) })() }]
+  const strikeName = (s) => (multi ? `${s.comparator === 'below' ? 'Below' : 'Above'} ${s.prefix}${s.text}${s.suffix}` : 'Yes')
   const series = market.series_ticker || market.seriesTicker || ''
   const [view, setView] = useState('implied')
   const [range, setRange] = useState('1M')
@@ -148,7 +151,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
   const fmt = (v) => (multi ? formatImplied(v, ladder) : `${Math.round(v)}%`)
   const pct = (v) => `${Math.round(v)}%`
   const now = hist.at || curve.at || 0
-  const views = [['implied', multi ? 'Implied' : 'Chance'], ...(multi ? [['strikes', 'Strikes']] : []), ...(series && !/^XLSX-/.test(series) ? [['curve', 'Series']] : [])]
+  const views = [['implied', multi ? 'Implied' : 'Chance'], ['strikes', 'Strikes'], ...(series && !/^XLSX-/.test(series) ? [['curve', 'Series']] : [])]
 
   let body, headValue = null, headSub = '', legend = null
   if (view === 'curve') {
@@ -201,10 +204,10 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
       const i = pts.findIndex((p) => p.t >= since)
       return i > 0 ? [{ ...pts[i - 1], t: since }, ...pts.slice(i)] : i === 0 ? pts : pts.slice(-1)
     }
-    if (view === 'strikes' && multi) {
-      const picked = pickStrikes(ladder)
+    if (view === 'strikes') {
+      const picked = pickStrikes(own)
       const lines = strikeSeries(picked.map((s) => s.market.ticker), hist.candles, Object.fromEntries(picked.map((s) => [s.market.ticker, s.cents])), now)
-      const all = picked.map((s, i) => ({ id: s.market.ticker, name: `${s.comparator === 'below' ? 'Below' : 'Above'} ${s.prefix}${s.text}${s.suffix}`, color: COLORS[i % COLORS.length], points: clip(lines[s.market.ticker] || []), cents: s.cents, endLabel: true }))
+      const all = picked.map((s, i) => ({ id: s.market.ticker, name: strikeName(s), color: COLORS[i % COLORS.length], points: clip(lines[s.market.ticker] || []), cents: s.cents, endLabel: true }))
       const shown = all.filter((s) => !hidden.includes(s.id))
       const ts = shown.flatMap((s) => s.points.map((p) => p.t))
       body = !loaded ? <div className="prob-chart-empty">Loading…</div>
@@ -216,7 +219,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
           <i className="line" style={{ background: s.color }} />{s.name} <b>{s.cents == null ? '—' : `${s.cents}%`}</b>
         </button>
       ))}</div>
-      headSub = `The ${all.length} strikes closest to 50%; click one to hide it`
+      headSub = multi ? `The ${all.length} strikes closest to 50%; click one to hide it` : "This contract's chance of Yes"
     } else {
       const strikeList = multi ? ladder.map((s) => ({ ticker: s.market.ticker, strike: s.strike, comparator: s.comparator })) : [{ ticker: market.ticker, strike: 0, comparator: 'above' }]
       const nowPrices = Object.fromEntries(strikeList.map((s) => [s.ticker, prices?.[s.ticker]]))
