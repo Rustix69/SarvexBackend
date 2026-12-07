@@ -2730,73 +2730,79 @@ button.side-line:hover span { color: #fff; }
   .side-panel.sized .side-panel-body { height: auto !important; }
 }
 .side-panel.sized .side-panel-body { background: #1a1a1e; }
-/* Strike ladder for one event, with the market-implied result (EventLadder.jsx). */
-.event-ladder { margin-top: 20px; border: 1px solid #2d2d33; border-radius: 3px; background: #1a1a1e; color: #f1eff5; }
-.event-ladder-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding: 16px; border-bottom: 1px solid #2d2d33; }
-.event-ladder-head > div { display: grid; gap: 4px; }
-.event-ladder-kicker { color: #88878f; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
-.event-ladder-head strong { font-size: 30px; line-height: 1.1; }
-.event-ladder-head small { color: #88878f; }
-.event-ladder-dist { width: min(260px, 45%); height: 64px; }
-.event-ladder-dist rect { fill: #7653d8; }
-.event-ladder-dist line { stroke: #38383f; }
-.event-ladder-note { margin: 0; padding: 8px 16px; color: #aaa9b1; font-size: 13px; border-bottom: 1px solid #2d2d33; }
-.event-ladder-rows { display: grid; }
-.event-ladder-row { display: grid; grid-template-columns: 1fr 70px 110px 110px; gap: 12px; align-items: center; width: 100%; padding: 12px 16px; border: 0; border-bottom: 1px solid #2d2d33; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+/* Strike ladder and probability chart: the Terminal look (black panels, 1px lines, square corners, mono labels). */
+.event-ladder { margin-top: 8px; border: 1px solid #262626; background: #0d0d0d; color: #e8e8e8; }
+.event-ladder-head { display: flex; justify-content: space-between; align-items: baseline; padding: 12px 16px; border-bottom: 1px solid #262626; }
+.event-ladder-head h3 { margin: 0; font: 500 16px "Playfair Display", Georgia, serif; }
+.event-ladder-head span { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: #8a8a8a; }
+.event-ladder-summary { margin: 0; padding: 8px 16px; border-bottom: 1px solid #262626; font-size: 11px; color: #8a8a8a; }
+.event-ladder-summary b { color: #e8e8e8; font-weight: 500; }
+.event-ladder-note { margin: 0; padding: 8px 16px; font-size: 11px; color: #c8a96a; border-bottom: 1px solid #262626; }
+.event-ladder-row { display: grid; grid-template-columns: 1fr 90px 150px 150px; gap: 12px; align-items: center; width: 100%; padding: 12px 16px; border: 0; border-bottom: 1px solid #262626; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
 .event-ladder-row:last-child { border-bottom: 0; }
-.event-ladder-row:hover, .event-ladder-row.active { background: #242429; }
-.event-ladder-row.active span { font-weight: 700; }
-.event-ladder-row b { font-size: 20px; text-align: right; }
-.event-ladder-row em { font-style: normal; font-weight: 700; text-align: center; padding: 8px 0; border-radius: 999px; border: 1px solid #38383f; }
-.event-ladder-row em.yes { color: #5fd4c5; }
-.event-ladder-row em.no { color: #ff80ac; }
-@media (max-width: 720px) { .event-ladder-row { grid-template-columns: 1fr 60px; } .event-ladder-row em { display: none; } .event-ladder-head { flex-direction: column; align-items: stretch; } .event-ladder-dist { width: 100%; } }
+.event-ladder-row:hover, .event-ladder-row.active { background: #141414; }
+.event-ladder-row.active { box-shadow: inset 2px 0 0 #b4b4b4; }
+.event-ladder-row span { color: #e8e8e8; font-size: 15px; letter-spacing: .01em; }
+.event-ladder-row b { font: 400 20px "Playfair Display", Georgia, serif; text-align: right; font-variant-numeric: lining-nums tabular-nums; }
+.event-ladder-row em { font-style: normal; text-align: center; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; height: 42px; line-height: 40px; border: 1px solid; transition: transform 80ms ease-out, box-shadow 80ms ease-out, filter 120ms; }
+.event-ladder-row em.yes { color: #7fd6a4; border-color: #3c6e55; background: linear-gradient(180deg, #13211a, #0b130f); box-shadow: inset 0 1px 0 rgba(127,214,164,.18), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.55); }
+.event-ladder-row em.no { color: #d98a96; border-color: #74424b; background: linear-gradient(180deg, #24151a, #140c0e); box-shadow: inset 0 1px 0 rgba(217,138,150,.18), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.55); }
+.event-ladder-row em:hover { filter: brightness(1.25); }
+@media (max-width: 720px) { .event-ladder-row { grid-template-columns: 1fr 64px; } .event-ladder-row em { display: none; } .event-ladder-row span { font-size: 14px; } }
 
-/* Chart switch above the binary chart, and the probability chart (ProbabilityChart.jsx). */
-.chart-mode-toggle { display: inline-flex; gap: 4px; margin: 18px 0 8px; padding: 4px; border: 1px solid #2d2d33; border-radius: 999px; background: #1a1a1e; }
-.chart-mode-toggle button { border: 0; border-radius: 999px; padding: 6px 14px; background: transparent; color: #aaa9b1; font: 700 13px "Merriweather", Georgia, serif; cursor: pointer; }
-.chart-mode-toggle button.active { background: #7653d8; color: #fff; }
-.prob-chart { border: 1px solid #2d2d33; border-radius: 3px; background: #1a1a1e; color: #f1eff5; padding: 16px 16px 8px; min-height: 430px; }
+.chart-mode-toggle { display: inline-flex; gap: 6px; margin: 8px 0; }
+.chart-mode-toggle button { height: 34px; padding: 0 14px; color: #b4b4b4; font: 400 11px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; background: linear-gradient(180deg, #171717, #0f0f0f); border: 1px solid #2e2e2e; border-radius: 0; box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.5); transition: transform 80ms, box-shadow 80ms, color 120ms; }
+.chart-mode-toggle button:hover { color: #e8e8e8; border-color: #3f3f3f; }
+.chart-mode-toggle button.active { transform: translateY(2px); color: #e8e8e8; border-color: #8a8a8a; background: linear-gradient(180deg, #0b0b0b, #161616); box-shadow: inset 0 2px 5px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.04); }
+.prob-chart { border: 1px solid #262626; background: #0d0d0d; color: #e8e8e8; padding: 16px 16px 10px; min-height: 430px; font-family: "JetBrains Mono", ui-monospace, monospace; border-radius: 0; }
 .prob-chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .prob-chart-head > div:first-child { display: grid; gap: 4px; min-height: 62px; align-content: start; }
-.prob-chart-kicker { color: #88878f; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
-.prob-chart-head strong { font-size: 32px; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.prob-chart-head small { color: #88878f; }
-.prob-chart-head small.up { color: #5fd4c5; }
-.prob-chart-head small.down { color: #ff80ac; }
+.prob-chart-kicker { color: #8a8a8a; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+.prob-chart-head strong { font: 400 34px/1 "Playfair Display", Georgia, serif; font-variant-numeric: lining-nums tabular-nums; }
+.prob-chart-head small { color: #8a8a8a; font-size: 11px; }
+.prob-chart-head small.up { color: #7fd6a4; }
+.prob-chart-head small.down { color: #d98a96; }
 .prob-chart-controls { display: grid; justify-items: end; gap: 8px; }
-.prob-seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: #242429; }
-.prob-seg button { border: 0; border-radius: 999px; padding: 5px 12px; background: transparent; color: #aaa9b1; font: 700 12px "Merriweather", Georgia, serif; cursor: pointer; }
-.prob-seg button.active { background: #3a3a42; color: #fff; }
-.prob-chart-ranges { display: flex; gap: 2px; }
-.prob-chart-ranges button { border: 0; background: transparent; color: #88878f; font: 700 12px "Merriweather", Georgia, serif; padding: 4px 8px; cursor: pointer; border-radius: 4px; }
-.prob-chart-ranges button.active { color: #f1eff5; background: #242429; }
-.prob-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 2px; color: #aaa9b1; font-size: 13px; }
+.prob-seg { display: flex; }
+.prob-seg button { height: 26px; padding: 0 11px; margin-left: -1px; background: transparent; border: 1px solid #262626; border-radius: 0; color: #b4b4b4; font: 400 10px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
+.prob-seg button:hover { color: #e8e8e8; }
+.prob-seg button.active { background: #c9c9c9; border-color: #c9c9c9; color: #0a0a0a; position: relative; }
+.prob-chart-ranges { display: flex; justify-content: flex-end; gap: 6px; padding: 10px 0 4px; flex-wrap: wrap; }
+.prob-chart-ranges button { height: 28px; padding: 0 11px; color: #b4b4b4; font: 400 10px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; background: linear-gradient(180deg, #171717, #0f0f0f); border: 1px solid #2e2e2e; border-radius: 0; box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.5); transition: transform 80ms, box-shadow 80ms; }
+.prob-chart-ranges button:hover { color: #e8e8e8; border-color: #3f3f3f; }
+.prob-chart-ranges button.active { transform: translateY(2px); color: #e8e8e8; border-color: #8a8a8a; background: linear-gradient(180deg, #0b0b0b, #161616); box-shadow: inset 0 2px 5px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.04); }
+.prob-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 12px 0 2px; color: #b4b4b4; font-size: 11px; }
 .prob-legend span, .prob-legend button { display: inline-flex; align-items: center; gap: 7px; }
-.prob-legend button { border: 1px solid #2d2d33; border-radius: 999px; background: transparent; color: #dedce5; font: 600 12px "Merriweather", Georgia, serif; padding: 4px 10px; cursor: pointer; }
-.prob-legend button b { color: #fff; }
-.prob-legend button.off { opacity: .4; }
-.prob-legend i.line { width: 14px; height: 3px; border-radius: 2px; }
-.prob-legend i.square { width: 8px; height: 8px; border: 2px solid; }
-.prob-legend i.dash { width: 0; height: 12px; border-left: 1px dashed #88878f; }
-.prob-plot { position: relative; }
+.prob-legend button { border: 1px solid #262626; border-radius: 0; background: transparent; color: #b4b4b4; padding: 4px 9px; font: inherit; cursor: pointer; }
+.prob-legend button b { color: #e8e8e8; font-weight: 500; }
+.prob-legend button.off { opacity: .35; }
+.prob-legend i.line { width: 14px; height: 2px; border-radius: 0; }
+.prob-legend i.square { width: 8px; height: 8px; border: 1.5px solid; background: #0d0d0d; }
+.prob-legend i.dash { width: 0; height: 12px; border-left: 1px dashed #3f3f3f; }
+.prob-plot { position: relative; margin-top: 6px; }
 .prob-plot svg { width: 100%; height: auto; display: block; }
-.prob-plot .grid { stroke: #2d2d33; stroke-dasharray: 2 4; }
-.prob-plot .axis { fill: #88878f; font-size: 12px; font-variant-numeric: tabular-nums; }
-.prob-plot .today { stroke: #5a5a63; stroke-dasharray: 3 3; }
-.prob-plot .today-label { fill: #aaa9b1; font-size: 11px; font-weight: 700; }
-.prob-plot .cursor { stroke: #5a5a63; }
-.prob-plot .watermark { fill: #ffffff; opacity: .16; font: 700 22px "Merriweather", Georgia, serif; }
+.prob-plot .grid { stroke: #1a1a1a; stroke-dasharray: none; }
+.prob-plot .axis { fill: #8a8a8a; font: 10px "JetBrains Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.prob-plot .today { stroke: #3f3f3f; stroke-dasharray: 3 3; }
+.prob-plot .today-label { fill: #b4b4b4; font-size: 10px; font-weight: 400; letter-spacing: .08em; }
+.prob-plot .cursor { stroke: #3f3f3f; }
+.prob-plot .watermark { fill: #ffffff; opacity: .08; font: 400 22px "Playfair Display", Georgia, serif; }
 .prob-plot .pulse { transform-box: fill-box; transform-origin: center; animation: probPulse 1.8s ease-out infinite; }
 @keyframes probPulse { from { transform: scale(1); opacity: .8; } to { transform: scale(3); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .prob-plot .pulse { animation: none; } }
-.prob-tip { position: absolute; top: 24px; pointer-events: none; min-width: 170px; max-width: 280px; padding: 8px 10px; border: 1px solid #38383f; border-radius: 6px; background: #121215; box-shadow: 0 6px 18px rgba(0,0,0,.45); font-size: 12px; }
-.prob-tip-title { color: #88878f; margin-bottom: 4px; }
-.prob-tip-row { display: grid; grid-template-columns: 8px 1fr auto; gap: 8px; align-items: center; padding: 2px 0; }
-.prob-tip-row i { width: 8px; height: 8px; border-radius: 50%; }
-.prob-tip-row b { font-variant-numeric: tabular-nums; }
-.prob-chart-empty { display: grid; place-items: center; height: 320px; color: #88878f; text-align: center; }
-@media (max-width: 720px) { .prob-chart-head { flex-direction: column; } .prob-chart-controls { justify-items: start; } }
+.prob-tip { position: absolute; top: 18px; pointer-events: none; min-width: 190px; max-width: 290px; padding: 8px 10px; border: 1px solid #3f3f3f; border-radius: 0; background: #0a0a0a; box-shadow: 0 8px 24px rgba(0,0,0,.6); font-size: 11px; }
+.prob-tip-title { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: #8a8a8a; margin-bottom: 5px; }
+.prob-tip-row { display: grid; grid-template-columns: 8px 1fr auto; gap: 8px; align-items: center; padding: 1px 0; color: #b4b4b4; }
+.prob-tip-row i { width: 8px; height: 2px; border-radius: 0; }
+.prob-tip-row b { color: #e8e8e8; font-weight: 500; font-variant-numeric: tabular-nums; }
+.prob-chart-empty { display: grid; place-items: center; height: 320px; color: #8a8a8a; text-align: center; font-size: 11px; }
+.prob-foot { display: flex; justify-content: space-between; gap: 12px; border-top: 1px solid #262626; margin-top: 8px; padding-top: 8px; color: #8a8a8a; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
+.prob-foot summary { cursor: pointer; list-style: none; }
+.prob-foot summary::-webkit-details-marker { display: none; }
+.prob-foot details[open] summary { color: #e8e8e8; }
+.prob-how { text-transform: none; letter-spacing: 0; color: #b4b4b4; font-size: 11px; line-height: 1.6; margin-top: 8px; max-width: 640px; }
+.prob-how code { color: #e8e8e8; }
+@media (max-width: 720px) { .prob-chart-head { flex-direction: column; } .prob-chart-controls { justify-items: start; } .prob-chart-ranges { justify-content: flex-start; } }
 
 /* Price & order flow extras: stats strip and the order-flow panel (design: probability-chart-design.html) */
 .of-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid #262626; background: #0d0d0d; margin: 8px 0 0; }

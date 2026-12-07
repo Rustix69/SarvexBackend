@@ -12,27 +12,16 @@ export default function EventLadder({ market, markets, prices, onSelect }) {
   const implied = impliedFromStrikes(priced.map((s) => ({ strike: s.strike, comparator: s.comparator, prob: priceToProb(s.cents), ticker: s.market.ticker })))
   const fmt = (v) => formatImplied(v, strikes)
   const label = (s) => `${s.comparator === 'below' ? 'Below' : 'Above'} ${s.prefix}${s.text}${s.suffix}`
-  const maxProb = implied ? Math.max(...implied.buckets.map((b) => b.prob), 0.01) : 1
-  const bucketLabel = (b) => (b.lo == null ? `≤ ${fmt(b.hi)}` : b.hi == null ? `> ${fmt(b.lo)}` : `${fmt(b.lo)}–${fmt(b.hi)}`)
 
   return (
     <section className="event-ladder" aria-label="All strikes in this event">
       <div className="event-ladder-head">
-        <div>
-          <span className="event-ladder-kicker">Market-implied result</span>
-          <strong>{implied ? fmt(implied.expected) : '—'}</strong>
-          {implied && <small>
-            Median {implied.median.bound === 'below' ? '≤ ' : implied.median.bound === 'above' ? '> ' : ''}{fmt(implied.median.value)} · weighted across {strikes.length} strikes
-          </small>}
-        </div>
-        {implied && <svg className="event-ladder-dist" viewBox={`0 0 ${implied.buckets.length * 28} 64`} role="img" aria-label="Probability of each range">
-          {implied.buckets.map((b, i) => {
-            const h = Math.max(1, (b.prob / maxProb) * 52)
-            return <rect key={i} x={i * 28 + 4} y={56 - h} width="20" height={h} rx="2"><title>{`${bucketLabel(b)}: ${Math.round(b.prob * 100)}%`}</title></rect>
-          })}
-          <line x1="0" x2={implied.buckets.length * 28} y1="57" y2="57" />
-        </svg>}
+        <h3>Strikes</h3>
+        <span>Chance · Yes · No</span>
       </div>
+      {implied && <p className="event-ladder-summary">
+        Market-implied result <b>{fmt(implied.expected)}</b> · median {implied.median.bound === 'below' ? '≤ ' : implied.median.bound === 'above' ? '> ' : ''}{fmt(implied.median.value)} · weighted across {strikes.length} strikes
+      </p>}
       {implied?.smoothed && <p className="event-ladder-note">Some strikes were priced out of order (a higher strike above a lower one); they were averaged before weighting.</p>}
       {implied && implied.tailMass > 0.2 && <p className="event-ladder-note">{Math.round(implied.tailMass * 100)}% of the chance is outside the listed strikes, so this estimate is rough.</p>}
       {!implied && <p className="event-ladder-note">Needs prices on at least two strikes.</p>}
