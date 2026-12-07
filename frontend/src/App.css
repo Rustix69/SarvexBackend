@@ -2797,3 +2797,39 @@ button.side-line:hover span { color: #fff; }
 .prob-tip-row b { font-variant-numeric: tabular-nums; }
 .prob-chart-empty { display: grid; place-items: center; height: 320px; color: #88878f; text-align: center; }
 @media (max-width: 720px) { .prob-chart-head { flex-direction: column; } .prob-chart-controls { justify-items: start; } }
+
+/* Price & order flow extras: stats strip and the order-flow panel (design: probability-chart-design.html) */
+.of-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); border: 1px solid #262626; background: #0d0d0d; margin: 8px 0 0; }
+.of-stats div { padding: 8px 10px; border-left: 1px solid #262626; min-width: 0; }
+.of-stats div:first-child { border-left: 0; }
+.of-stats span { display: block; font-size: 9.5px; letter-spacing: .12em; text-transform: uppercase; color: #8a8a8a; }
+.of-stats b { display: block; margin-top: 2px; font-size: 13px; font-weight: 500; color: #e8e8e8; font-variant-numeric: tabular-nums; }
+.of-stats b.g { color: #7fd6a4; }
+.of-stats b.r { color: #d98a96; }
+.of-panel { margin: 8px 0 0; padding: 10px 12px 6px; border: 1px solid #262626; background: #0d0d0d; min-width: 0; }
+.of-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.of-label { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: #8a8a8a; }
+.of-seg { display: flex; }
+.of-seg button { height: 26px; padding: 0 11px; margin-left: -1px; background: transparent; border: 1px solid #262626; color: #b4b4b4; font: 10px/1 var(--pf-mono, ui-monospace, monospace); letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
+.of-seg button:hover { color: #e8e8e8; }
+.of-seg button.on { background: #c9c9c9; border-color: #c9c9c9; color: #0a0a0a; position: relative; }
+.of-plot { position: relative; margin-top: 6px; min-height: 120px; }
+.of-plot svg { display: block; width: 100%; height: auto; }
+.of-lab { fill: #8a8a8a; font: 9.5px var(--pf-mono, ui-monospace, monospace); letter-spacing: .12em; }
+.of-axis { fill: #8a8a8a; font: 10px var(--pf-mono, ui-monospace, monospace); }
+.of-tip { position: absolute; top: 26px; pointer-events: none; min-width: 170px; padding: 8px 10px; background: #0a0a0a; border: 1px solid #3f3f3f; box-shadow: 0 8px 24px rgba(0,0,0,.6); font-size: 11px; color: #b4b4b4; display: grid; gap: 2px; }
+.of-tip b { color: #e8e8e8; font-weight: 500; float: right; margin-left: 12px; font-variant-numeric: tabular-nums; }
+.of-tip i { display: inline-block; width: 8px; height: 2px; margin-right: 7px; vertical-align: middle; }
+.of-tip i.y { background: #7fd6a4; } .of-tip i.n { background: #d98a96; } .of-tip i.g { background: #c8a96a; }
+.of-tip-t { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: #8a8a8a; margin-bottom: 3px; }
+.of-tip-s { color: #8a8a8a; font-size: 10px; margin-top: 2px; }
+.of-empty { position: absolute; inset: 0; display: grid; place-items: center; color: #8a8a8a; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; pointer-events: none; }
+.of-note { margin: 4px 0 2px; color: #8a8a8a; font-size: 10px; }
+@media (max-width: 720px) {
+  .of-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .of-stats div:nth-child(4) { border-left: 0; }
+  .of-stats div:nth-child(n+4) { border-top: 1px solid #262626; }
+  .of-panel { padding: 8px; }
+  .of-head { align-items: flex-start; }
+  .of-seg button { padding: 0 8px; }
+}

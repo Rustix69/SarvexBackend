@@ -32,6 +32,8 @@ import { dispose as disposeKlineChart, init as initKlineChart, registerStyles } 
 import { contractsCatalog } from './contractsCatalog'
 import EventLadder from './EventLadder'
 import ProbabilityChart from './ProbabilityChart'
+import OrderFlow, { MarketStats } from './OrderFlow'
+import { marketStats } from './orderFlowMath'
 import { buildKlineBars, futureMeta, futureConfigurationIssue, futureLimitPriceIssue, parseFutureInput } from './futures'
 import MatrixBackdrop from './vendor/MatrixBackdrop'
 import MidPriceChart from './vendor/chart/MidPriceChart'
@@ -2531,11 +2533,13 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
           <button type="button" role="tab" aria-selected={chartMode === 'price'} className={chartMode === 'price' ? 'active' : ''} onClick={() => pickChartMode('price')}>Price &amp; order flow</button>
           <button type="button" role="tab" aria-selected={chartMode === 'probability'} className={chartMode === 'probability' ? 'active' : ''} onClick={() => pickChartMode('probability')}>Probability</button>
         </div>
+        {chartMode === 'price' && <MarketStats stats={marketStats(fills, bestBid, bestAsk)} />}
         <section className="binary-chart-shell">
           {chartMode === 'probability'
             ? <ProbabilityChart market={market} markets={watchlist} prices={marketPrices} getPublic={getPublic} />
             : <BinaryCleanChart fills={fills} bestBid={bestBid} bestAsk={bestAsk} market={market} fallback={last} />}
         </section>
+        {chartMode === 'price' && <OrderFlow key={market.ticker} ticker={market.ticker} getPublic={getPublic} />}
 
         <EventLadder market={market} markets={watchlist} prices={marketPrices} onSelect={onSelect} />
 
