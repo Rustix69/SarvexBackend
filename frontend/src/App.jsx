@@ -2498,7 +2498,12 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
   const [outcome, setOutcome] = useState('YES')
   // Which chart: the existing price & order-flow chart, or the probability chart. Remembered per browser.
   const [chartMode, setChartMode] = useState(() => {
-    try { return localStorage.getItem(CHART_MODE_KEY) === 'probability' ? 'probability' : 'price' } catch { return 'price' }
+    // Event contracts open on the probability chart; futures have no strike ladder, so they open on price.
+    const fallback = market.kind === 2 ? 'price' : 'probability'
+    try {
+      const saved = localStorage.getItem(CHART_MODE_KEY)
+      return saved === 'probability' || saved === 'price' ? saved : fallback
+    } catch { return fallback }
   })
   const pickChartMode = (mode) => {
     setChartMode(mode)
