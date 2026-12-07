@@ -14,8 +14,8 @@ const RANGES = {
   '1M': { interval: '4h', ms: 30 * 86_400_000, limit: 180 },
   ALL: { interval: '1d', ms: Infinity, limit: 1000 },
 }
-const COLORS = ['#4c8bf5', '#2ec4b6', '#f4b740', '#b388ff', '#ff80ac']
-const REALIZED = '#ff6b6b'
+const COLORS = ['#7fd6a4', '#c8a96a', '#c9c9c9', '#8fb0cf', '#d98a96']
+const REALIZED = '#d98a96'
 const REFRESH_MS = 60_000
 const W = 800, H = 340, PAD = { l: 16, r: 76, t: 28, b: 30 }
 
@@ -74,7 +74,7 @@ function Plot({ series, yLo, yHi, yFmt, t0, t1, today, hoverMode = 'step', title
           return <g key={s.id}>
             {s.area && pts.length > 1 && <path d={`${line} L${pts.at(-1).x} ${H - PAD.b} L${pts[0].x} ${H - PAD.b} Z`} fill={`url(#${gid}-${s.id})`} />}
             <path d={line} fill="none" stroke={s.color} strokeWidth={s.width || 2.25} strokeDasharray={s.dashed ? '6 5' : undefined} strokeLinejoin="round" strokeLinecap="round" />
-            {s.marker === 'square' && pts.slice(s.skipFirstMarker ? 1 : 0).map((p, i) => <rect key={i} x={p.x - 4.5} y={p.y - 4.5} width="9" height="9" fill="#1a1a1e" stroke={s.color} strokeWidth="1.75" />)}
+            {s.marker === 'square' && pts.slice(s.skipFirstMarker ? 1 : 0).map((p, i) => <rect key={i} x={p.x - 4.5} y={p.y - 4.5} width="9" height="9" fill="#0d0d0d" stroke={s.color} strokeWidth="1.75" />)}
             {s.endLabel && pts.length > 0 && <g>
               <circle className="pulse" cx={pts.at(-1).x} cy={pts.at(-1).y} r="5" fill="none" stroke={s.color} />
               <circle cx={pts.at(-1).x} cy={pts.at(-1).y} r="4.5" fill={s.color} />
@@ -83,7 +83,7 @@ function Plot({ series, yLo, yHi, yFmt, t0, t1, today, hoverMode = 'step', title
         })}
         {hover && <g>
           <line className="cursor" x1={hx} x2={hx} y1={PAD.t} y2={H - PAD.b} />
-          {hover.rows.map((r) => <circle key={r.s.id} cx={x(r.t)} cy={y(r.v)} r="5" fill={r.s.color} stroke="#1a1a1e" strokeWidth="2" />)}
+          {hover.rows.map((r) => <circle key={r.s.id} cx={x(r.t)} cy={y(r.v)} r="5" fill={r.s.color} stroke="#0d0d0d" strokeWidth="2" />)}
         </g>}
         <text className="watermark" x={W - PAD.r - 6} y={PAD.t + 6} textAnchor="end">SarvaEX</text>
       </svg>
@@ -249,13 +249,20 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
           {views.length > 1 && <div className="prob-seg" role="tablist" aria-label="Chart view">
             {views.map(([id, name]) => <button key={id} type="button" role="tab" aria-selected={view === id} className={view === id ? 'active' : ''} onClick={() => setView(id)}>{name}</button>)}
           </div>}
-          {view !== 'curve' && <div className="prob-chart-ranges" role="tablist" aria-label="Time range">
-            {Object.keys(RANGES).map((r) => <button key={r} type="button" role="tab" aria-selected={r === range} className={r === range ? 'active' : ''} onClick={() => setRange(r)}>{r}</button>)}
-          </div>}
         </div>
       </div>
       {legend}
       {body}
+      {view !== 'curve' && <div className="prob-chart-ranges" role="tablist" aria-label="Time range">
+        {Object.keys(RANGES).map((r) => <button key={r} type="button" role="tab" aria-selected={r === range} className={r === range ? 'active' : ''} onClick={() => setRange(r)}>{r === 'ALL' ? 'All' : r}</button>)}
+      </div>}
+      <div className="prob-foot">
+        <details>
+          <summary>How is this calculated? +</summary>
+          <div className="prob-how">Each strike's Yes price is the chance the result ends above that strike. The chance of each range between two strikes is the difference of their prices; the result is the chance-weighted average of the ranges' middle values (outer ranges sit half a step beyond the ladder). Strikes priced out of order are averaged first. Example: <code>3.00 / 3.25 / 3.50</code> at <code>66¢ / 46¢ / 30¢</code> → <code>3.23%</code>.</div>
+        </details>
+        <span>{multi ? `${ladder.length} strikes · ` : ''}updated every minute</span>
+      </div>
     </div>
   )
 }
