@@ -2187,6 +2187,17 @@ const SIDE_TABS = {
   balance: 'Balance',
   margin: 'Margin',
 }
+// Code (shown when the tab is not selected), one-line description and icon for the add-menu.
+const SIDE_META = {
+  book: { code: 'OB', desc: 'Bids and asks for this market' },
+  positions: { code: 'PS', desc: 'What you hold, with P&L', icon: <><rect x="2" y="3" width="10" height="8" fill="none" stroke="currentColor" /><path d="M2 6h10" stroke="currentColor" /></> },
+  orders: { code: 'OR', desc: 'Your resting orders', icon: <path d="M3 4h8M3 7h8M3 10h5" stroke="currentColor" /> },
+  trades: { code: 'TR', desc: 'Latest fills in this market', icon: <path d="M2 5h9l-2-2M12 9H3l2 2" fill="none" stroke="currentColor" /> },
+  balance: { code: 'BL', desc: 'Cash, held and available', icon: <path d="M7 2v10M9.5 4.5H6a1.5 1.5 0 0 0 0 3h2a1.5 1.5 0 0 1 0 3H4.5" fill="none" stroke="currentColor" /> },
+  margin: { code: 'MG', desc: 'Requirement and headroom', icon: <><path d="M2 11a5 5 0 0 1 10 0" fill="none" stroke="currentColor" /><path d="M7 11l2.5-3.5" stroke="currentColor" /></> },
+}
+const SIDE_MENU_ORDER = ['positions', 'orders', 'trades', 'balance', 'margin']
+const SIDE_MENU_WIDTH = 268
 const SIDE_TABS_KEY = 'sx.sidepanel.v1'
 const SIDE_SIZE_KEY = 'sx.sidepanel.size.v1'
 const SIDE_W = { min: 260, max: 640 }
@@ -2220,7 +2231,8 @@ function loadSideTabs() {
 function SidePanelTabs({ book, fills, market, account }) {
   const [tabs, setTabs] = useState(loadSideTabs)
   const [adding, setAdding] = useState(false)
-  const [menuPos, setMenuPos] = useState({ left: 0, top: 0 })
+  const [menuPos, setMenuPos] = useState({ left: 0, top: 0, arrow: 14 })
+  const [kb, setKb] = useState(0)
   const addRef = useRef(null)
   const menuRef = useRef(null)
   const panelRef = useRef(null)
@@ -2281,22 +2293,50 @@ function SidePanelTabs({ book, fills, market, account }) {
     setTabs(next)
     try { localStorage.setItem(SIDE_TABS_KEY, JSON.stringify({ open: next.open.filter((id) => id !== 'book'), active: next.active })) } catch { /* storage unavailable */ }
   }
-  const add = (id) => { setAdding(false); save({ open: [...tabs.open, id], active: id }) }
+  // Picking a panel that is already a tab just switches to it.
+  const pick = (id) => { setAdding(false); save({ open: tabs.open.includes(id) ? tabs.open : [...tabs.open, id], active: id }) }
+  const toggleMenu = () => {
+    if (!adding && addRef.current) {
+      const rect = addRef.current.getBoundingClientRect()
+      const left = Math.max(8, Math.min(rect.right - SIDE_MENU_WIDTH, window.innerWidth - SIDE_MENU_WIDTH - 8))
+      setMenuPos({ left, top: rect.bottom + 6, arrow: Math.max(8, left + SIDE_MENU_WIDTH - (rect.left + rect.width / 2) - 5) })
+      setKb(0)
+    }
+    setAdding((value) => !value)
+  }
+  const counts = {
+    positions: (account.positions || []).filter((position) => positionQty(position) !== 0).length,
+    orders: (account.orders || []).filter((order) => activeOrderStatus(order.status)).length,
+  }
   const close = (id) => {
     const open = tabs.open.filter((tab) => tab !== id)
     save({ open, active: tabs.active === id ? 'book' : tabs.active })
   }
-  const available = Object.keys(SIDE_TABS).filter((id) => !tabs.open.includes(id))
+
+  // The key handler lives for as long as the menu is open, so it reads the latest pick and row through refs.
+  const pickRef = useRef(pick)
+  const kbRef = useRef(kb)
+  useEffect(() => { pickRef.current = pick; kbRef.current = kb })
 
   useEffect(() => {
     if (!adding) return undefined
     const away = (event) => { if (!addRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) setAdding(false) }
     const dismiss = () => setAdding(false)
+    const keys = (event) => {
+      const last = SIDE_MENU_ORDER.length
+      if (event.key === 'Escape') { setAdding(false); addRef.current?.querySelector('button')?.focus() }
+      else if (event.key === 'ArrowDown') { event.preventDefault(); setKb((value) => (value + 1) % last) }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); setKb((value) => (value + last - 1) % last) }
+      else if (event.key === 'Enter') { event.preventDefault(); pickRef.current(SIDE_MENU_ORDER[kbRef.current]) }
+      else if (/^[1-5]$/.test(event.key)) pickRef.current(SIDE_MENU_ORDER[Number(event.key) - 1])
+    }
     document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', keys)
     window.addEventListener('resize', dismiss)
     window.addEventListener('scroll', dismiss, true)
     return () => {
       document.removeEventListener('mousedown', away)
+      document.removeEventListener('keydown', keys)
       window.removeEventListener('resize', dismiss)
       window.removeEventListener('scroll', dismiss, true)
     }
@@ -2315,29 +2355,38 @@ function SidePanelTabs({ book, fills, market, account }) {
         onDoubleClick={() => resetSize('w')}
         onKeyDown={(event) => nudge('w')(event)}
       />
-      <div className="side-tabs" role="tablist">
-        {tabs.open.map((id) => (
-          <span key={id} className={tabs.active === id ? 'side-tab active' : 'side-tab'}>
-            <button type="button" role="tab" aria-selected={tabs.active === id} onClick={() => save({ ...tabs, active: id })}>{SIDE_TABS[id]}</button>
-            {id !== 'book' ? <button type="button" className="side-tab-x" aria-label={`Close ${SIDE_TABS[id]}`} onClick={() => close(id)}><X size={11} /></button> : null}
-          </span>
-        ))}
-        {available.length ? (
-          <span className="side-tab-add" ref={addRef}>
-            <button type="button" aria-label="Add a tab" aria-expanded={adding} onClick={() => {
-              if (!adding && addRef.current) {
-                const rect = addRef.current.getBoundingClientRect()
-                setMenuPos({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 150)), top: rect.bottom + 2 })
-              }
-              setAdding((value) => !value)
-            }}><Plus size={14} /></button>
-            {adding ? createPortal(
-              <div className="side-tab-menu" role="menu" ref={menuRef} style={{ left: menuPos.left, top: menuPos.top }}>
-                {available.map((id) => <button key={id} type="button" role="menuitem" onClick={() => add(id)}>{SIDE_TABS[id]}</button>)}
-              </div>,
-              document.body,
-            ) : null}
-          </span>
+      <div className="side-tabs">
+        <div className="side-tablist" role="tablist">
+          {tabs.open.map((id) => {
+            const selected = tabs.active === id
+            return (
+              <button key={id} type="button" role="tab" aria-selected={selected} className="side-tab" title={SIDE_TABS[id]} onClick={() => save({ ...tabs, active: id })}>
+                <i className="side-code">{SIDE_META[id].code}</i>
+                <span className="side-nm">{SIDE_TABS[id]}</span>
+                {counts[id] ? <span className="side-count">{counts[id]}</span> : null}
+                {id !== 'book' ? <span className="side-x" role="button" aria-label={`Close ${SIDE_TABS[id]}`} onClick={(event) => { event.stopPropagation(); close(id) }}>×</span> : null}
+              </button>
+            )
+          })}
+        </div>
+        <div className="side-addwrap" ref={addRef}>
+          <button type="button" className={adding ? 'side-tact side-add on' : 'side-tact side-add'} aria-haspopup="menu" aria-expanded={adding} aria-label={adding ? 'Close menu' : 'Add a panel'} title="Add a panel" onClick={toggleMenu}>
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" strokeWidth="1.4" /></svg>
+          </button>
+        </div>
+        {adding ? createPortal(
+          <div className="side-menu" role="menu" aria-label="Add a panel" ref={menuRef} style={{ left: menuPos.left, top: menuPos.top, '--arrow': `${menuPos.arrow}px` }}>
+            <div className="side-menu-h"><span>Add a panel</span><span>Key</span></div>
+            {SIDE_MENU_ORDER.map((id, index) => (
+              <button key={id} type="button" role="menuitem" className={index === kb ? 'side-item kb' : 'side-item'} onMouseEnter={() => setKb(index)} onClick={() => pick(id)}>
+                <span className="side-ico"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">{SIDE_META[id].icon}</svg></span>
+                <span><span className="side-name">{SIDE_TABS[id]}</span><span className="side-desc">{SIDE_META[id].desc}</span></span>
+                <span className="side-meta">{tabs.open.includes(id) ? <i className="side-badge">Open</i> : null}<i className="side-key">{index + 1}</i></span>
+              </button>
+            ))}
+            <div className="side-menu-f"><span><b>↑↓</b> move · <b>Enter</b> open</span><span><b>Esc</b> close</span></div>
+          </div>,
+          document.body,
         ) : null}
       </div>
       <div className="side-panel-body" ref={bodyRef} style={size.h ? { height: size.h } : undefined}>
@@ -2389,7 +2438,7 @@ function SideTabBody({ id, fills, market, account }) {
           const m = marketByTicker[position.ticker]
           const pnl = livePnlMicro(position, marketPrices[position.ticker] || 0, m)
           return (
-            <button type="button" className="side-item" key={position.ticker} onClick={() => onSelectMarket?.(position.ticker)}>
+            <button type="button" className="side-line" key={position.ticker} onClick={() => onSelectMarket?.(position.ticker)}>
               <span>{position.ticker}</span>
               <em>{positionQty(position)} ct</em>
               <strong className={pnlClassName(pnl)}>{formatSignedUSDC(pnl)}</strong>
@@ -2411,7 +2460,7 @@ function SideTabBody({ id, fills, market, account }) {
           const rawPrice = order.price_ticks || order.priceTicks
           const intent = binaryIntent(order, rawPrice)
           return (
-            <div className="side-item" key={order.order_id || order.orderId || index}>
+            <div className="side-line" key={order.order_id || order.orderId || index}>
               <span>{order.ticker}</span>
               <em>{scalar ? futuresOrderLabel(order) : `${intent.action} ${intent.side}`}</em>
               <strong>{scalar ? formatFuturePrice(m, rawPrice) : `${intent.ticks}¢`} · {formatPortfolioOrderStatus(order)}</strong>

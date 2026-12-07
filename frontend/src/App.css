@@ -2648,32 +2648,60 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
   .rq-side .rq-filter.active { border-color: #c9c9c9; }
 }
 
-/* Terminal side panel: Order book by default, user-added tabs through + */
-.side-panel { display: grid; gap: 0; min-width: 0; }
-.side-tabs { display: flex; align-items: center; gap: 2px; border-bottom: 1px solid #292a30; background: #17171a; padding: 0 4px; overflow-x: auto; scrollbar-width: none; }
-.side-tab { display: inline-flex; align-items: center; flex: none; border-bottom: 2px solid transparent; }
-.side-tab.active { border-bottom-color: #7653d8; }
-.side-tab > button { background: transparent; border: 0; color: #88878f; font-size: 11px; padding: 9px 6px; cursor: pointer; }
-.side-tab.active > button { color: #f1eff5; }
-.side-tab > .side-tab-x { padding: 4px 3px; opacity: .6; display: grid; place-items: center; }
-.side-tab > .side-tab-x:hover { opacity: 1; }
-.side-tab-add { position: relative; flex: none; }
-.side-tab-add > button { background: transparent; border: 0; color: #aaa9b1; padding: 8px 6px; cursor: pointer; display: grid; place-items: center; }
-.side-tab-add > button:hover { color: #fff; }
-.side-tab-menu { position: fixed; z-index: 1000; min-width: 130px; padding: 4px; background: #17161b; border: 1px solid #2c2b33; border-radius: 6px; box-shadow: 0 10px 24px rgba(0,0,0,.45); display: grid; }
-.side-tab-menu button { background: transparent; border: 0; color: #dedce5; font-size: 12px; text-align: left; padding: 7px 9px; border-radius: 4px; cursor: pointer; }
-.side-tab-menu button:hover { background: #242429; }
+/* Terminal side panel: tab strip and add-menu (design: orderbook-tabs-design.html) */
+.side-panel { display: grid; gap: 0; min-width: 0; align-content: start; }
+.side-tabs { display: flex; align-items: stretch; height: 40px; background: #0a0a0a; border: 1px solid #262626; border-bottom: 0; }
+.side-tablist { display: flex; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none; }
+.side-tablist::-webkit-scrollbar { display: none; }
+.side-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 0 10px; border: 0; border-right: 1px solid #262626; border-radius: 0; background: transparent;
+  color: #8a8a8a; font: 400 10.5px var(--pf-mono, "JetBrains Mono", ui-monospace, monospace); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; cursor: pointer; }
+.side-tab:hover { color: #e8e8e8; background: #101010; }
+.side-tab[aria-selected="true"] { color: #e8e8e8; background: #0d0d0d; gap: 8px; padding: 0 12px; }
+.side-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: #c9c9c9; }
+.side-code { font-style: normal; font-size: 9px; letter-spacing: .08em; color: #8a8a8a; border: 1px solid #3f3f3f; padding: 0 4px; line-height: 14px; }
+.side-tab[aria-selected="true"] .side-code { color: #e8e8e8; border-color: #8a8a8a; }
+.side-nm { display: none; }
+.side-tab[aria-selected="true"] .side-nm { display: inline; }
+.side-count { font-size: 9.5px; color: #b4b4b4; }
+.side-x { display: none; width: 16px; height: 16px; place-items: center; margin-right: -4px; color: #8a8a8a; font-size: 13px; line-height: 1; }
+.side-tab[aria-selected="true"] .side-x { display: grid; }
+.side-x:hover { color: #e8e8e8; background: #262626; }
+.side-addwrap { display: flex; align-items: center; padding: 0 8px; border-left: 1px solid #262626; }
+.side-tact { background: linear-gradient(180deg, #171717, #0f0f0f); border: 1px solid #2e2e2e; border-radius: 0; color: #b4b4b4; cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.5); transition: transform 80ms, box-shadow 80ms, color 120ms, border-color 120ms; }
+.side-tact:hover { color: #e8e8e8; border-color: #3f3f3f; }
+.side-tact:active, .side-tact.on { transform: translateY(2px); color: #e8e8e8; border-color: #8a8a8a; background: linear-gradient(180deg, #0b0b0b, #161616); box-shadow: inset 0 2px 5px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.04); }
+.side-add { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; }
+.side-add svg { transition: transform 140ms ease-out; }
+.side-add.on svg { transform: rotate(45deg); }
+.side-menu { position: fixed; z-index: 1000; width: 268px; background: #0a0a0a; border: 1px solid #3f3f3f; border-radius: 0; box-shadow: 0 14px 34px rgba(0,0,0,.75), 0 0 0 1px rgba(0,0,0,.6); font: 400 12px/1.45 var(--pf-mono, "JetBrains Mono", ui-monospace, monospace); animation: side-drop 120ms ease-out; }
+@keyframes side-drop { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.side-menu::before { content: ""; position: absolute; top: -6px; right: var(--arrow, 14px); width: 10px; height: 10px; background: #0a0a0a; border-left: 1px solid #3f3f3f; border-top: 1px solid #3f3f3f; transform: rotate(45deg); }
+.side-menu-h { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px 8px; border-bottom: 1px solid #262626; font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase; color: #8a8a8a; }
+.side-item { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; width: 100%; padding: 9px 12px; border: 0; border-bottom: 1px solid #1a1a1a; border-radius: 0; background: transparent; text-align: left; cursor: pointer; position: relative; font: inherit; line-height: 1.45; color: inherit; }
+.side-item:hover, .side-item.kb { background: #141414; }
+.side-item:hover::before, .side-item.kb::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: #c9c9c9; }
+.side-ico { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid #3f3f3f; background: linear-gradient(180deg, #161616, #0e0e0e); color: #b4b4b4; }
+.side-item:hover .side-ico, .side-item.kb .side-ico { color: #e8e8e8; border-color: #6a6a6a; }
+.side-name { display: block; font-size: 12px; color: #e8e8e8; letter-spacing: .02em; }
+.side-desc { display: block; font-size: 10px; color: #8a8a8a; margin-top: 1px; }
+.side-meta { display: grid; justify-items: end; gap: 3px; }
+.side-meta i { font-style: normal; }
+.side-badge { font-size: 9px; letter-spacing: .1em; text-transform: uppercase; color: #e8e8e8; border: 1px solid #8a8a8a; padding: 0 5px; line-height: 15px; }
+.side-key { font-size: 9.5px; color: #8a8a8a; border: 1px solid #262626; border-bottom-width: 2px; padding: 0 5px; line-height: 14px; }
+.side-menu-f { display: flex; justify-content: space-between; padding: 8px 12px; border-top: 1px solid #262626; color: #8a8a8a; font-size: 9.5px; letter-spacing: .08em; }
+.side-menu-f b { color: #b4b4b4; font-weight: 500; }
 .side-panel-body > .book-card, .side-panel-body > .trades-card { border-top: 0; }
 .side-empty { padding: 22px 12px; font-size: 12px; color: #88878f; text-align: center; background: #1a1a1e; border: 1px solid #2d2d33; border-top: 0; }
 .side-list { background: #1a1a1e; border: 1px solid #2d2d33; border-top: 0; padding: 4px 10px; max-height: 340px; overflow-y: auto; }
-.side-row, .side-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 28px; font-size: 11px; color: #aaa9b1; border-bottom: 1px solid #25252a; }
-.side-row:last-child, .side-item:last-child { border-bottom: 0; }
-.side-row strong, .side-item strong { color: #f1eff5; font-weight: 600; text-align: right; }
-.side-item { width: 100%; background: transparent; border-left: 0; border-right: 0; border-top: 0; padding: 0; text-align: left; font-family: inherit; }
-button.side-item { cursor: pointer; }
-button.side-item:hover span { color: #fff; }
-.side-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #dedce5; }
-.side-item em { font-style: normal; color: #88878f; flex: none; }
+.side-row, .side-line { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 28px; font-size: 11px; color: #aaa9b1; border-bottom: 1px solid #25252a; }
+.side-row:last-child, .side-line:last-child { border-bottom: 0; }
+.side-row strong, .side-line strong { color: #f1eff5; font-weight: 600; text-align: right; }
+.side-line { width: 100%; background: transparent; border-left: 0; border-right: 0; border-top: 0; padding: 0; text-align: left; font-family: inherit; }
+button.side-line { cursor: pointer; }
+button.side-line:hover span { color: #fff; }
+.side-line span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #dedce5; }
+.side-line em { font-style: normal; color: #88878f; flex: none; }
 .side-panel { align-content: start; }
 .side-panel .book-card { max-height: none; }
 
