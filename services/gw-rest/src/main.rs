@@ -46,6 +46,8 @@ use tonic::{
 };
 mod account_controls;
 mod admin_sync;
+mod chart_math;
+mod charts;
 mod expansion;
 mod notifications;
 mod rate_limit;
@@ -346,6 +348,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/markets/{ticker}/stats", get(expansion::market_stats_one))
         .route("/v1/markets/{ticker}/trades", get(expansion::list_market_trades))
         .route("/v1/markets/{ticker}/candles", get(expansion::list_candles))
+        .route("/v1/markets/{ticker}/flow", get(charts::market_flow))
+        .route("/v1/events/{event_ticker}/implied", get(charts::event_implied))
+        .route("/v1/events/{event_ticker}/implied/history", get(charts::event_implied_history))
+        .route("/v1/series/{series_ticker}/curve", get(charts::series_curve))
         .route_layer(axum::middleware::from_fn(sarvex_runtime::metrics::http_metrics))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(

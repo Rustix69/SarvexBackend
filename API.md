@@ -138,7 +138,7 @@ The current REST gateway exposes these routes:
 |---|---|---|---|
 | `GET` | `/healthz`, `/readyz`, `/metrics`, `/v1/health/overview` | No | No |
 | `POST` | `/v1/auth/register`, `/v1/auth/login` | No | No |
-| `GET` | `/v1/markets`, `/v1/markets/{ticker}`, `/v1/markets/{ticker}/orderbook`, `/v1/markets/{ticker}/fills`, `/v1/markets/{ticker}/open-interest`, `/v1/markets/{ticker}/settlement`, `/v1/series`, `/v1/events`, `/v1/events/{event_ticker}`, `/v1/events/{event_ticker}/resolution` | No | No |
+| `GET` | `/v1/markets`, `/v1/markets/{ticker}`, `/v1/markets/{ticker}/orderbook`, `/v1/markets/{ticker}/fills`, `/v1/markets/{ticker}/open-interest`, `/v1/markets/{ticker}/settlement`, `/v1/series`, `/v1/events`, `/v1/events/{event_ticker}`, `/v1/events/{event_ticker}/resolution`, `/v1/events/{event_ticker}/implied`, `/v1/events/{event_ticker}/implied/history`, `/v1/series/{series_ticker}/curve`, `/v1/markets/{ticker}/flow` | No | No |
 | `GET` | `/v1/orders`, `/v1/orders/{order_id}`, `/v1/account/profile`, `/v1/account/balance`, `/v1/account/risk`, `/v1/account/history`, `/v1/account/fills`, `/v1/positions`, `/v1/positions/{ticker}` | Yes | No |
 | `GET` | `/v1/account/api-keys` | Yes | No |
 | `POST` | `/v1/account/api-keys` | Yes | No |
@@ -388,6 +388,58 @@ GET /v1/events/{event_ticker}
 The event response includes `event_ticker`, `series_ticker`, `title`,
 `description`, and `expected_resolution_at`. Event discovery is public market
 metadata and does not require authentication.
+
+### Chart data: implied result, history, series curve, order flow
+
+Public, read-only. Prices are YES prices in ticks of a $1 contract (46 = 46% chance). The current price of
+a strike is its book mid when both sides are quoted, otherwise its last trade (`price_source` says which).
+
+```http
+GET /v1/events/{event_ticker}/implied
+GET /v1/events/{event_ticker}/implied/history?interval=1h&from=<RFC3339|unix>&to=<RFC3339|unix>&limit=500
+GET /v1/series/{series_ticker}/curve?limit=100
+GET /v1/markets/{ticker}/flow?interval=15m&from=&to=&limit=500
+```
+
+**Implied result.** For an event whose binary contracts are strikes (`SX-{EVENT}-T{strike}`, above or below
+the strike), the result the market implies is the probability-weighted average of the ranges between
+strikes: P(above K) is each strike's price; the chance of each range is the difference between neighbouring
+strikes; the outer ranges sit half a strike step beyond the ladder. Prices out of order (a higher strike
+priced above a lower one) are averaged first (`smoothed: true`). Example: strikes 3.00 / 3.25 / 3.50 at
+66 / 46 / 30 imply 3.23.
+
+```json
+{
+  "event_ticker": "USCPIYOY-26DEC", "series_ticker": "USCPIYOY", "title": "...", "expected_resolution_at": "...",
+  "strikes": [{"ticker": "SX-USCPIYOY-26DEC-T3.00", "strike": 3.0, "comparator": "above", "price_ticks": 66.0, "price_source": "book_mid"}],
+  "implied": {
+    "expected": 3.2305, "median": {"value": 3.2, "bound": null}, "step": 0.25, "smoothed": false,
+    "tail_mass": 0.64, "strikes_priced": 3,
+    "curve": [{"strike": 3.0, "ticker": "...", "raw": 0.66, "above": 0.66}],
+    "buckets": [{"lo": null, "hi": 3.0, "mid": 2.875, "prob": 0.34}]
+  }
+}
+```
+
+`implied` is `null` with fewer than two priced strikes. `tail_mass` is the chance outside the listed
+strikes; above about 0.2 the estimate is rough. `median.bound` is `below` / `above` when the median lies
+outside the ladder.
+
+**History** returns `{interval, interval_seconds, unit, points: [{ts, value, strikes}]}` (`ts` in unix ms),
+one point per bucket in which a strike traded; each strike carries its latest close, untraded strikes are
+left out, and the last point uses current prices. With a single strike, `unit` is `percent` and values are
+its chance.
+
+**Series curve** returns `{series_ticker, realized: [...], implied: [...]}`, one point per event at its
+expected resolution time: `realized` for events with a FINALIZED result (numeric value ÷ the event's outcome
+divider), `implied` for the others (from their open strikes). Each point is `{ts, value, event_ticker,
+title, strikes}`.
+
+**Order flow** returns `{ticker, interval, interval_seconds, from, to, truncated, buckets: [...]}`. Each
+bucket is `{ts, yes_micro_usdc, no_micro_usdc, yes_contracts, no_contracts, fills,
+net_cumulative_micro_usdc}`: Yes buying is a taker buying YES or selling NO (paying the YES price); No
+buying is a taker buying NO or selling YES (paying 100 − the YES price). Only buckets with fills are
+returned; at most 50,000 fills are read per request (`truncated: true` when the cap was hit).
 
 ### Read resolution and settlement
 
