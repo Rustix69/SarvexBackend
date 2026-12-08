@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { eventStrikes, formatImplied, impliedHistory, niceTicks } from './eventImplied'
 import { monotonePath, nearestPoint, pickStrikes, seriesCurve, strikeSeries, timeTicks, valueAt } from './probChartMath'
 
@@ -15,9 +15,10 @@ const RANGES = {
   ALL: { interval: '1d', ms: Infinity, limit: 1000 },
 }
 const COLORS = ['#7fd6a4', '#c8a96a', '#c9c9c9', '#8fb0cf', '#d98a96']
-const REALIZED = '#d98a96'
+const REALIZED = '#c8a96a'
 const REFRESH_MS = 60_000
-const W = 800, H = 340, PAD = { l: 16, r: 76, t: 28, b: 30 }
+const H = 330, PAD = { l: 8, r: 70, t: 22, b: 28 }
+const SILVER = '#c9c9c9'
 
 const enc = encodeURIComponent
 const fullDate = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -26,6 +27,18 @@ const dayDate = (t) => new Date(t).toLocaleDateString([], { day: 'numeric', mont
 function Plot({ series, yLo, yHi, yFmt, t0, t1, today, hoverMode = 'step', titleAt, xTickMax = 7 }) {
   const gid = useId().replace(/:/g, '')
   const [hover, setHover] = useState(null)
+  // Draw at the panel's real pixel width so the labels stay 10px instead of shrinking with the panel.
+  const wrap = useRef(null)
+  const [W, setW] = useState(800)
+  useEffect(() => {
+    const el = wrap.current
+    if (!el) return undefined
+    const measure = () => setW(Math.max(320, Math.round(el.clientWidth)))
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
   const x = (t) => PAD.l + ((t - t0) / Math.max(1, t1 - t0)) * (W - PAD.l - PAD.r)
   const y = (v) => PAD.t + (1 - (v - yLo) / Math.max(1e-9, yHi - yLo)) * (H - PAD.t - PAD.b)
   const visible = series.filter((s) => s.points.length)
@@ -49,12 +62,12 @@ function Plot({ series, yLo, yHi, yFmt, t0, t1, today, hoverMode = 'step', title
   const xTicks = timeTicks(t0, t1, xTickMax)
   const hx = hover ? x(hover.t) : 0
   return (
-    <div className="prob-plot">
+    <div className="prob-plot" ref={wrap}>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Probability chart" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
         <defs>
           {visible.filter((s) => s.area).map((s) => (
             <linearGradient key={s.id} id={`${gid}-${s.id}`} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor={s.color} stopOpacity="0.28" />
+              <stop offset="0%" stopColor={s.color} stopOpacity="0.16" />
               <stop offset="100%" stopColor={s.color} stopOpacity="0" />
             </linearGradient>
           ))}
@@ -73,11 +86,11 @@ function Plot({ series, yLo, yHi, yFmt, t0, t1, today, hoverMode = 'step', title
           const line = monotonePath(pts)
           return <g key={s.id}>
             {s.area && pts.length > 1 && <path d={`${line} L${pts.at(-1).x} ${H - PAD.b} L${pts[0].x} ${H - PAD.b} Z`} fill={`url(#${gid}-${s.id})`} />}
-            <path d={line} fill="none" stroke={s.color} strokeWidth={s.width || 2.25} strokeDasharray={s.dashed ? '6 5' : undefined} strokeLinejoin="round" strokeLinecap="round" />
+            <path d={line} fill="none" stroke={s.color} strokeWidth={s.width || 1.75} strokeDasharray={s.dashed ? '6 5' : undefined} strokeLinejoin="round" strokeLinecap="round" />
             {s.marker === 'square' && pts.slice(s.skipFirstMarker ? 1 : 0).map((p, i) => <rect key={i} x={p.x - 4.5} y={p.y - 4.5} width="9" height="9" fill="#0d0d0d" stroke={s.color} strokeWidth="1.75" />)}
             {s.endLabel && pts.length > 0 && <g>
-              <circle className="pulse" cx={pts.at(-1).x} cy={pts.at(-1).y} r="5" fill="none" stroke={s.color} />
-              <circle cx={pts.at(-1).x} cy={pts.at(-1).y} r="4.5" fill={s.color} />
+              <circle cx={pts.at(-1).x} cy={pts.at(-1).y} r="7" fill="none" stroke={s.color} strokeOpacity=".35" />
+              <circle cx={pts.at(-1).x} cy={pts.at(-1).y} r="3.5" fill={s.color} />
             </g>}
           </g>
         })}
@@ -184,8 +197,8 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
       const span = Math.max(...ts) - Math.min(...ts) || 86_400_000
       body = <Plot
         series={[
-          { id: 'realized', name: 'Result', color: REALIZED, points: realized, width: 2.5 },
-          { id: 'implied', name: 'Market-implied', color: COLORS[0], points: joined ? [realized.at(-1), ...implied] : implied, dashed: true, marker: 'square', skipFirstMarker: joined },
+          { id: 'realized', name: 'Result', color: REALIZED, points: realized, width: 2 },
+          { id: 'implied', name: 'Market-implied', color: SILVER, points: joined ? [realized.at(-1), ...implied] : implied, dashed: true, marker: 'square', skipFirstMarker: joined },
         ]}
         yLo={Math.max(0, Math.min(...vs) - pad)} yHi={Math.max(...vs) + pad} yFmt={cfmt}
         t0={Math.min(...ts) - span * 0.03} t1={Math.max(...ts) + span * 0.03} today={curve.at} hoverMode="nearest" titleAt={dayDate} xTickMax={10}
@@ -196,7 +209,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
     }
     if (recurring) legend = <div className="prob-legend">
       <span><i className="line" style={{ background: REALIZED }} />Realized</span>
-      <span><i className="square" style={{ borderColor: COLORS[0] }} />Market-implied, per event</span>
+      <span><i className="square" style={{ borderColor: SILVER }} />Market-implied, per event</span>
       <span><i className="dash" />Today</span>
     </div>
   } else {
@@ -210,7 +223,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
     if (view === 'strikes') {
       const picked = pickStrikes(own)
       const lines = strikeSeries(picked.map((s) => s.market.ticker), hist.candles, Object.fromEntries(picked.map((s) => [s.market.ticker, s.cents])), now)
-      const all = picked.map((s, i) => ({ id: s.market.ticker, name: strikeName(s), color: COLORS[i % COLORS.length], points: clip(lines[s.market.ticker] || []), cents: s.cents, endLabel: true }))
+      const all = picked.map((s, i) => ({ id: s.market.ticker, name: strikeName(s), color: COLORS[i % COLORS.length], points: clip(lines[s.market.ticker] || []), cents: s.cents, endLabel: true, width: 1.5 }))
       const shown = all.filter((s) => !hidden.includes(s.id))
       const ts = shown.flatMap((s) => s.points.map((p) => p.t))
       body = !loaded ? <div className="prob-chart-empty">Loading…</div>
@@ -228,18 +241,21 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
       const nowPrices = Object.fromEntries(strikeList.map((s) => [s.ticker, prices?.[s.ticker]]))
       const pts = loaded ? clip(impliedHistory(strikeList, hist.candles, nowPrices, now).map((p) => ({ t: p.t, v: p.value }))) : []
       if (!loaded) body = <div className="prob-chart-empty">Loading…</div>
-      else if (pts.length < 2) body = <div className="prob-chart-empty">Not enough trades yet to draw this chart.</div>
+      else if (pts.length < 2) {
+        body = <div className="prob-chart-empty">Not enough trades yet to draw this chart.</div>
+        if (!multi && own[0].cents != null) headValue = `${own[0].cents}%`
+      }
       else {
         const vs = pts.map((p) => p.v)
         let lo = multi ? Math.min(...vs) : 0, hi = multi ? Math.max(...vs) : 100
         if (multi) { const pad = Math.max((hi - lo) * 0.25, (ladder[1].strike - ladder[0].strike) / 2 || 0.01); lo -= pad; hi += pad }
-        body = <Plot series={[{ id: 'implied', name: multi ? 'Market-implied' : 'Chance', color: COLORS[0], points: pts, area: true, endLabel: true }]}
+        body = <Plot series={[{ id: 'implied', name: multi ? 'Market-implied' : 'Chance', color: SILVER, points: pts, area: true, endLabel: true, width: 1.75 }]}
           yLo={lo} yHi={hi} yFmt={fmt} t0={pts[0].t} t1={now} titleAt={fullDate} />
         const change = pts.at(-1).v - pts[0].v
         headValue = fmt(pts.at(-1).v)
         headSub = `${change >= 0 ? '▲' : '▼'} ${multi ? fmt(Math.abs(change)) : `${Math.abs(Math.round(change))} pts`} ${range === 'ALL' ? 'all time' : `past ${range === '1D' ? 'day' : range === '1W' ? 'week' : 'month'}`}`
       }
-      if (multi) legend = <div className="prob-legend"><span><i className="line" style={{ background: COLORS[0] }} />{ladder.length} strikes weighted by their prices</span></div>
+      if (multi) legend = <div className="prob-legend"><span><i className="line" style={{ background: SILVER }} />{ladder.length} strikes weighted by their prices</span></div>
     }
   }
 

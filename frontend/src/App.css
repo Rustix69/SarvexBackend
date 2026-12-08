@@ -2763,14 +2763,11 @@ button.side-line:hover span { color: #fff; }
 .prob-chart-head small.up { color: #7fd6a4; }
 .prob-chart-head small.down { color: #d98a96; }
 .prob-chart-controls { display: grid; justify-items: end; gap: 8px; }
-.prob-seg { display: flex; }
-.prob-seg button { height: 26px; padding: 0 11px; margin-left: -1px; background: transparent; border: 1px solid #262626; border-radius: 0; color: #b4b4b4; font: 400 10px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; }
-.prob-seg button:hover { color: #e8e8e8; }
-.prob-seg button.active { background: #c9c9c9; border-color: #c9c9c9; color: #0a0a0a; position: relative; }
+.prob-seg { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .prob-chart-ranges { display: flex; justify-content: flex-end; gap: 6px; padding: 10px 0 4px; flex-wrap: wrap; }
-.prob-chart-ranges button { height: 28px; padding: 0 11px; color: #b4b4b4; font: 400 10px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; background: linear-gradient(180deg, #171717, #0f0f0f); border: 1px solid #2e2e2e; border-radius: 0; box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.5); transition: transform 80ms, box-shadow 80ms; }
-.prob-chart-ranges button:hover { color: #e8e8e8; border-color: #3f3f3f; }
-.prob-chart-ranges button.active { transform: translateY(2px); color: #e8e8e8; border-color: #8a8a8a; background: linear-gradient(180deg, #0b0b0b, #161616); box-shadow: inset 0 2px 5px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.04); }
+.prob-chart-ranges button, .prob-seg button { height: 28px; padding: 0 11px; color: #b4b4b4; font: 400 10px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; background: linear-gradient(180deg, #171717, #0f0f0f); border: 1px solid #2e2e2e; border-radius: 0; box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 2px 0 #050505, 0 3px 6px rgba(0,0,0,.5); transition: transform 80ms, box-shadow 80ms; }
+.prob-chart-ranges button:hover, .prob-seg button:hover { color: #e8e8e8; border-color: #3f3f3f; }
+.prob-chart-ranges button.active, .prob-seg button.active { transform: translateY(2px); color: #e8e8e8; border-color: #8a8a8a; background: linear-gradient(180deg, #0b0b0b, #161616); box-shadow: inset 0 2px 5px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.04); }
 .prob-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 12px 0 2px; color: #b4b4b4; font-size: 11px; }
 .prob-legend span, .prob-legend button { display: inline-flex; align-items: center; gap: 7px; }
 .prob-legend button { border: 1px solid #262626; border-radius: 0; background: transparent; color: #b4b4b4; padding: 4px 9px; font: inherit; cursor: pointer; }
@@ -2866,3 +2863,5 @@ button.side-line:hover span { color: #fff; }
   .terminal-page .trade-side > .side-panel:not(.sized) { max-height: none; overflow: visible; }
   .side-panel:not(.sized) .side-panel-body { max-height: none; overflow: visible; }
 }
+
+.event-ladder-row > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

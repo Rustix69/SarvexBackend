@@ -13,7 +13,7 @@ export default function EventLadder({ market, markets, prices, onSelect }) {
   })
   const implied = single ? null : impliedFromStrikes(priced.map((s) => ({ strike: s.strike, comparator: s.comparator, prob: priceToProb(s.cents), ticker: s.market.ticker })))
   const fmt = (v) => formatImplied(v, strikes)
-  const label = (s) => !s.comparator ? 'Chance of Yes' : `${s.comparator === 'below' ? 'Below' : 'Above'} ${s.prefix}${s.text}${s.suffix}`
+  const label = (s) => !s.comparator ? 'This contract' : `${s.comparator === 'below' ? 'Below' : 'Above'} ${s.prefix}${s.text}${s.suffix}`
 
   return (
     <section className="event-ladder" aria-label="All strikes in this event">
