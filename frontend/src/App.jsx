@@ -32,8 +32,7 @@ import { dispose as disposeKlineChart, init as initKlineChart, registerStyles } 
 import { contractsCatalog } from './contractsCatalog'
 import EventLadder from './EventLadder'
 import ProbabilityChart from './ProbabilityChart'
-import OrderFlow, { MarketStats } from './OrderFlow'
-import { marketStats } from './orderFlowMath'
+import PriceFlowChart from './PriceFlowChart'
 import { buildKlineBars, futureMeta, futureConfigurationIssue, futureLimitPriceIssue, parseFutureInput } from './futures'
 import MatrixBackdrop from './vendor/MatrixBackdrop'
 import MidPriceChart from './vendor/chart/MidPriceChart'
@@ -2538,13 +2537,9 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
           <button type="button" role="tab" aria-selected={chartMode === 'price'} className={chartMode === 'price' ? 'active' : ''} onClick={() => pickChartMode('price')}>Price &amp; order flow</button>
           <button type="button" role="tab" aria-selected={chartMode === 'probability'} className={chartMode === 'probability' ? 'active' : ''} onClick={() => pickChartMode('probability')}>Probability</button>
         </div>
-        {chartMode === 'price' && <MarketStats stats={marketStats(fills, bestBid, bestAsk)} />}
-        <section className="binary-chart-shell">
-          {chartMode === 'probability'
-            ? <ProbabilityChart market={market} markets={watchlist} prices={marketPrices} getPublic={getPublic} />
-            : <BinaryCleanChart fills={fills} bestBid={bestBid} bestAsk={bestAsk} market={market} fallback={last} />}
-        </section>
-        {chartMode === 'price' && <OrderFlow key={market.ticker} ticker={market.ticker} getPublic={getPublic} />}
+        {chartMode === 'probability'
+          ? <section className="binary-chart-shell"><ProbabilityChart market={market} markets={watchlist} prices={marketPrices} getPublic={getPublic} /></section>
+          : <PriceFlowChart key={market.ticker} market={market} fills={fills} bestBid={bestBid} bestAsk={bestAsk} getPublic={getPublic} />}
 
         <EventLadder market={market} markets={watchlist} prices={marketPrices} onSelect={onSelect} />
 
@@ -2579,44 +2574,6 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
       </aside>
     </main>
   )
-}
-
-function BinaryCleanChart({ fills, bestBid, bestAsk, market, fallback }) {
-  const getData = useCallback(async (range) => {
-    const now = Date.now()
-    const rangeMs = { '1H': 3600000, '6H': 21600000, '1D': 86400000, '1W': 604800000, '1M': 2592000000, ALL: Infinity }[range] || 86400000
-    const source = fills
-      .map((fill, index) => {
-        const price = Number(fill.price_ticks || fill.priceTicks || fallback)
-        return {
-          fill,
-          index,
-          price: Math.max(1, Math.min(99, price)),
-          side: chartFillSide(fill),
-          t: fillTimestamp(fill, index, fills.length, now),
-        }
-      })
-      .filter((item) => item.t >= now - rangeMs)
-      .sort((a, b) => a.t - b.t)
-    const mid = Math.max(1, Math.min(99, midpoint(bestBid, bestAsk) || fallback || 50))
-    const points = source.length >= 3
-      ? source.map((item) => ({ t: item.t, bid: Math.max(1, item.price - 1), ask: Math.min(99, item.price + 1) }))
-      : Array.from({ length: 3 }, (_, index) => ({ t: now - (2 - index) * 3600000, bid: Math.max(1, mid - 1), ask: Math.min(99, mid + 1) }))
-    return {
-      points,
-      fills: source.map((item) => ({
-        t: item.t,
-        price: item.price,
-        qty: Number(item.fill.count || item.fill.qty || 1),
-        side: item.side,
-      })),
-      events: [],
-      last: source.at(-1)?.price || mid,
-      closeLabel: formatDate(market.close_at || market.closeAt || market.expected_resolution_at),
-    }
-  }, [bestAsk, bestBid, fallback, fills, market])
-
-  return <MidPriceChart key={`${market.ticker}-${fills.length}`} getData={getData} initialRange="ALL" height={300} />
 }
 
 function chartFillSide(fill) {

@@ -521,8 +521,11 @@ have no `yes` / `no` views.
 ### List fills for a market
 
 ```http
-GET /v1/markets/{ticker}/fills?from_global_seq=0&to_global_seq=0&limit=100&cursor=<cursor>
+GET /v1/markets/{ticker}/fills?from_global_seq=0&to_global_seq=0&from_time=<RFC 3339>&to_time=<RFC 3339>&limit=100&cursor=<cursor>
 ```
+
+`from_time` and `to_time` (RFC 3339, both optional) bound the fills by time. Fills come oldest first, so with a
+`limit` the earliest fills inside the window are returned.
 
 A fill's `price_ticks` is the YES-book price it executed at. Binary fills also
 carry `yes_price_ticks` and `no_price_ticks` (which add up to 100), and

@@ -1558,8 +1558,17 @@ async fn list_market_fills(
     Path(ticker): Path<String>,
     Query(query): Query<FillQuery>,
 ) -> Response {
+    // from_time / to_time (RFC 3339) bound the fills by time, so a chart can ask for just its window.
+    let from_time = match query_timestamp(query.from_time.as_deref(), "from_time") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let to_time = match query_timestamp(query.to_time.as_deref(), "to_time") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
     let mut client = state.orders;
-    match rpc(client.list_fills(ListFillsRequest { ticker, from_global_seq: query.from_global_seq.unwrap_or(0), to_global_seq: query.to_global_seq.unwrap_or(0), limit: query.limit.unwrap_or(100).clamp(1,500), cursor: query.cursor.unwrap_or_default(), user_id: String::new(), order_id: String::new(), from_time: None, to_time: None })).await {
+    match rpc(client.list_fills(ListFillsRequest { ticker, from_global_seq: query.from_global_seq.unwrap_or(0), to_global_seq: query.to_global_seq.unwrap_or(0), limit: query.limit.unwrap_or(100).clamp(1,500), cursor: query.cursor.unwrap_or_default(), user_id: String::new(), order_id: String::new(), from_time, to_time })).await {
         Ok(response) => Json(json!({"fills":response.fills.iter().map(public_fill_json).collect::<Vec<_>>(),"next_cursor":response.next_cursor})).into_response(),
         Err(error) => grpc_error(error),
     }
