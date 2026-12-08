@@ -43,12 +43,23 @@ export default function PriceFlowChart({ market, fills, bestBid, bestAsk, getPub
     const step = STEP_MS[r.interval]
     const limit = r.ms ? Math.min(500, Math.ceil(r.ms / step) + 1) : 365
     const load = async () => {
-      const fromTime = r.ms ? `&from_time=${enc(new Date(Date.now() - r.ms).toISOString())}` : ''
-      const [c, f, fl] = await Promise.all([
+      const [c, f] = await Promise.all([
         getPublic(`/v1/markets/${enc(ticker)}/candles?interval=${r.interval}&limit=${limit}`).catch(() => null),
         getPublic(flowPath(ticker, range)).catch(() => null),
-        getPublic(`/v1/markets/${enc(ticker)}/fills?limit=500${fromTime}`).catch(() => null),
       ])
+      // Fills come oldest first, so one request would only cover the start of a busy window. Sample the window in
+      // equal slices instead, so the bubbles spread across the whole chart.
+      const end = Date.now()
+      const first = c?.candles?.length ? Date.parse(c.candles[0].ts) : end - 86400e3
+      const begin = r.ms ? end - r.ms : first
+      const SLICES = 12
+      const width = (end - begin) / SLICES
+      const parts = await Promise.all(Array.from({ length: SLICES }, (_, i) => {
+        const from = new Date(begin + i * width).toISOString()
+        const to = new Date(begin + (i + 1) * width).toISOString()
+        return getPublic(`/v1/markets/${enc(ticker)}/fills?limit=30&from_time=${enc(from)}&to_time=${enc(to)}`).then((b) => b?.fills || []).catch(() => [])
+      }))
+      const fl = { fills: parts.flat() }
       const bubbles = (fl?.fills || []).map((x) => ({ t: Date.parse(x.ts), price: Number(x.price_ticks), qty: Number(x.count || 1), side: x.aggressor_side === 'NO' ? 'no' : 'yes' })).filter((x) => Number.isFinite(x.t))
       if (on) setData({ key, candles: c?.candles || [], flow: flowSeries(f), fills: bubbles, at: Date.now() })
     }
