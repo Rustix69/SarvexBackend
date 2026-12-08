@@ -3555,7 +3555,7 @@ function OrderBook({ book, market, onPick, outcome = 'YES', onOutcomeChange }) {
   if (scalar) {
     return (
       <section className="book-card">
-        <h3><i className="pf-tag">OB</i>Order book</h3>
+        <h3>Order book</h3>
         <BookLadder asks={[...(book?.asks || [])].reverse()} bids={book?.bids || []} spreadLabel={formatFutureTickDiff(market, spread(book))} market={market} />
       </section>
     )
@@ -3567,7 +3567,7 @@ function OrderBook({ book, market, onPick, outcome = 'YES', onOutcomeChange }) {
   return (
     <section className="book-card">
       <h3>
-        <i className="pf-tag">OB</i>Order book
+        Order book
         <span className="book-outcome-toggle" role="group" aria-label="Show the book for">
           {BOOK_VIEWS.map(([key, label]) => (
             <button key={key} type="button" className={`${key.toLowerCase()}${outcome === key ? ' active' : ''}`} aria-pressed={outcome === key} onClick={() => onOutcomeChange?.(key)}>{label}</button>
@@ -3580,26 +3580,34 @@ function OrderBook({ book, market, onPick, outcome = 'YES', onOutcomeChange }) {
 }
 
 function BookLadder({ asks, bids, spreadLabel, market, compact = false, onPick }) {
+  const tick = (l) => Number(l.price_ticks ?? l.priceTicks)
+  const qtyOf = (l) => Number(l.total_qty ?? l.totalQty)
+  const levels = [...asks, ...bids].filter(Boolean)
+  // Depth bars are relative to the biggest level on screen.
+  const maxQty = Math.max(1, ...levels.map(qtyOf))
+  const bestAsk = Math.min(...asks.filter(Boolean).map(tick))
+  const bestBid = Math.max(...bids.filter(Boolean).map(tick))
+  const mid = !isFutureMarket(market) && Number.isFinite(bestAsk) && Number.isFinite(bestBid) ? (bestAsk + bestBid) / 2 : null
   return (
     <>
       <BookHeader compact={compact} />
-      {asks.map((level, index) => <BookRow key={level ? bookRowKey(level, 'ask') : `pad-ask-${index}`} level={level} type="ask" market={market} compact={compact} onPick={onPick} />)}
-      <div className="spread-row">Spread {spreadLabel}</div>
-      {bids.map((level, index) => <BookRow key={level ? bookRowKey(level, 'bid') : `pad-bid-${index}`} level={level} type="bid" market={market} compact={compact} onPick={onPick} />)}
+      {asks.map((level, index) => <BookRow key={level ? bookRowKey(level, 'ask') : `pad-ask-${index}`} level={level} type="ask" market={market} compact={compact} onPick={onPick} maxQty={maxQty} />)}
+      <div className="spread-row"><span>Spread <b>{spreadLabel}</b></span>{mid != null && <span>Mid <b>{Number.isInteger(mid) ? mid : mid.toFixed(1)}¢</b></span>}</div>
+      {bids.map((level, index) => <BookRow key={level ? bookRowKey(level, 'bid') : `pad-bid-${index}`} level={level} type="bid" market={market} compact={compact} onPick={onPick} maxQty={maxQty} />)}
     </>
   )
 }
 
 function BookHeader({ compact = false }) {
-  return <div className="book-header"><span>Price</span><span>Qty</span>{compact ? null : <span>Orders</span>}</div>
+  return <div className="book-header"><span>Price</span><span>{compact ? 'Qty' : 'Quantity'}</span>{compact ? null : <span>Orders</span>}</div>
 }
 
-function BookRow({ level, type, market, compact = false, onPick }) {
+function BookRow({ level, type, market, compact = false, onPick, maxQty }) {
   if (!level) return <div className="book-row pad" aria-hidden="true" />
   const price = level.price_ticks ?? level.priceTicks
   const qty = level.total_qty ?? level.totalQty
   const count = level.order_count ?? level.orderCount
-  const width = Math.min(100, Math.max(8, Number(qty) / 3))
+  const width = maxQty ? Math.min(100, Math.max(6, (Number(qty) / maxQty) * 100)) : Math.min(100, Math.max(8, Number(qty) / 3))
   const cells = (
     <>
       <span>{isFutureMarket(market) ? formatFuturePrice(market, price) : `${price}¢`}</span><span>{qty}</span>{compact ? null : <span>{count}</span>}<i style={{ width: `${width}%` }} />

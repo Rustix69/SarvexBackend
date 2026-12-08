@@ -2839,3 +2839,30 @@ button.side-line:hover span { color: #fff; }
   .of-head { align-items: flex-start; }
   .of-seg button { padding: 0 8px; }
 }
+
+/* Order book in the side panel, per orderbook-tabs-design.html: serif heading, mono labels, depth bars
+   scaled to the biggest level, metallic green bids, Spread and Mid, no inner scrollbar. */
+.terminal-page .side-panel .book-card { padding: 0; background: #0d0d0d; border: 1px solid #262626; border-top: 0; border-radius: 0; }
+.terminal-page .side-panel .book-card h3 { display: flex; justify-content: space-between; align-items: center; margin: 0; padding: 12px 14px; border-bottom: 1px solid #262626; font: 500 15px "Playfair Display", Georgia, serif; color: #e8e8e8; }
+.terminal-page .side-panel .book-outcome-toggle { margin-left: 0; }
+.terminal-page .side-panel .book-outcome-toggle button { padding: 5px 12px; }
+.terminal-page .side-panel .book-header { line-height: 1.45; display: grid; grid-template-columns: 1fr 1fr 64px; height: auto; padding: 8px 14px; border-bottom: 1px solid #262626; font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase; color: #8a8a8a !important; animation: none; }
+.terminal-page .side-panel .book-header span:nth-child(n+2) { text-align: right; }
+.terminal-page .side-panel .book-row { line-height: 1.45; grid-template-columns: 1fr 1fr 64px; height: auto; padding: 3.5px 14px; font-size: 12px; font-variant-numeric: tabular-nums; color: #e8e8e8; overflow: visible; }
+.terminal-page .side-panel .book-row span:nth-child(2) { text-align: right; }
+.terminal-page .side-panel .book-row span:nth-child(3) { text-align: right; color: #b4b4b4; }
+.terminal-page .side-panel .book-row.ask { color: #e8e8e8; }
+.terminal-page .side-panel .book-row.bid { color: #e8e8e8; }
+.terminal-page .side-panel .book-row.ask span:first-child { color: #d98a96; }
+.terminal-page .side-panel .book-row.bid span:first-child { background-image: linear-gradient(180deg, #d6f4e3 0%, #9fdcbb 30%, #5ea984 62%, #8fd0ae 100%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+.terminal-page .side-panel .book-row i { inset: 2px 0 2px auto; opacity: 1; border-radius: 0 !important; }
+.terminal-page .side-panel .book-row.ask i { background: rgba(217,138,150,.08) !important; }
+.terminal-page .side-panel .book-row.bid i { background: rgba(143,208,174,.07) !important; }
+.terminal-page .side-panel .book-row:hover { background: #141414; }
+.terminal-page .side-panel .book-row.pad { min-height: 24px; }
+.terminal-page .side-panel .spread-row { line-height: 1.45; display: flex; justify-content: center; gap: 14px; margin: 4px 0; padding: 9px 14px; font-size: 9.5px; letter-spacing: .14em; text-transform: uppercase; color: #8a8a8a !important; }
+.terminal-page .side-panel .spread-row b { color: #e8e8e8; font-weight: 500; }
+@media (min-width: 761px) {
+  .terminal-page .trade-side > .side-panel:not(.sized) { max-height: none; overflow: visible; }
+  .side-panel:not(.sized) .side-panel-body { max-height: none; overflow: visible; }
+}
