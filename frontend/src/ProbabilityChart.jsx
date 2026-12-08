@@ -105,6 +105,8 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
   const own = multi ? ladder : [{ market, strike: 0, comparator: 'above', text: '', prefix: '', suffix: '', cents: (() => { const p = prices?.[market.ticker]; return p == null ? null : Math.max(1, Math.min(99, Math.round(Number(p)))) })() }]
   const strikeName = (s) => (multi ? `${s.comparator === 'below' ? 'Below' : 'Above'} ${s.prefix}${s.text}${s.suffix}` : 'Yes')
   const series = market.series_ticker || market.seriesTicker || ''
+  // XLSX-* series are catalogue buckets of unrelated contracts, not a recurring series with a history.
+  const recurring = Boolean(series) && !/^XLSX-/.test(series)
   const [view, setView] = useState('implied')
   const [range, setRange] = useState('1M')
   const [hidden, setHidden] = useState([])
@@ -129,7 +131,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
 
   // The series' events and, for the ones already due, their results.
   useEffect(() => {
-    if (view !== 'curve' || !series) return undefined
+    if (view !== 'curve' || !recurring) return undefined
     let on = true
     const load = async () => {
       try {
@@ -146,12 +148,12 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
     load()
     const timer = setInterval(load, 5 * REFRESH_MS)
     return () => { on = false; clearInterval(timer) }
-  }, [view, series, getPublic])
+  }, [view, series, recurring, getPublic])
 
   const fmt = (v) => (multi ? formatImplied(v, ladder) : `${Math.round(v)}%`)
   const pct = (v) => `${Math.round(v)}%`
   const now = hist.at || curve.at || 0
-  const views = [['implied', multi ? 'Implied' : 'Chance'], ['strikes', 'Strikes'], ...(series && !/^XLSX-/.test(series) ? [['curve', 'Series']] : [])]
+  const views = [['implied', multi ? 'Implied' : 'Chance'], ['strikes', 'Strikes'], ['curve', 'Series']]
 
   let body, headValue = null, headSub = '', legend = null
   if (view === 'curve') {
@@ -171,7 +173,8 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
     // The dashed line starts where the realized line ends, as on Kalshi.
     const joined = realized.length > 0 && implied.length > 0
     const all = [...realized, ...implied]
-    if (curve.key !== series) body = <div className="prob-chart-empty">Loading the series…</div>
+    if (!recurring) body = <div className="prob-chart-empty">This contract isn't part of a recurring series, so there is no series history to show yet.</div>
+    else if (curve.key !== series) body = <div className="prob-chart-empty">Loading the series…</div>
     else if (curve.error) body = <div className="prob-chart-empty">{curve.error}</div>
     else if (all.length < 2) body = <div className="prob-chart-empty">This series needs at least two events with a result or open strikes.</div>
     else {
@@ -191,7 +194,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
       headValue = next ? cfmt(next.v) : cfmt(realized.at(-1).v)
       headSub = next ? `Next: ${next.label.replace(' · market-implied', '')}` : 'Latest result'
     }
-    legend = <div className="prob-legend">
+    if (recurring) legend = <div className="prob-legend">
       <span><i className="line" style={{ background: REALIZED }} />Realized</span>
       <span><i className="square" style={{ borderColor: COLORS[0] }} />Market-implied, per event</span>
       <span><i className="dash" />Today</span>
