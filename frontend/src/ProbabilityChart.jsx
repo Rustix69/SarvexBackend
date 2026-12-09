@@ -163,10 +163,12 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
     return () => { on = false; clearInterval(timer) }
   }, [view, series, recurring, getPublic])
 
-  const fmt = (v) => (multi ? formatImplied(v, ladder) : `${Math.round(v)}%`)
+  // As in the design: three decimals in the header, two on the axis and in the median / tooltips.
+  const fmt = (v) => (multi ? formatImplied(v, ladder, 3) : `${Math.round(v)}%`)
+  const fmt2 = (v) => (multi ? formatImplied(v, ladder, 2) : `${Math.round(v)}%`)
   const pct = (v) => `${Math.round(v)}%`
   const now = hist.at || curve.at || 0
-  const views = [['implied', multi ? 'Implied' : 'Chance'], ['strikes', 'Strikes'], ['curve', 'Series']]
+  const views = [['implied', 'Implied'], ['strikes', 'Strikes'], ['curve', 'Series']]
 
   // Live read of the whole ladder, used for the header's median and as the value before any history exists.
   const nowImplied = multi ? impliedFromStrikes(ladder.map((s) => ({ strike: s.strike, comparator: s.comparator, prob: priceToProb(s.cents), ticker: s.market.ticker }))) : null
@@ -181,7 +183,8 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
       ladders[ev] = eventStrikes(m, markets).map((s) => ({ strike: s.strike, text: s.text, prefix: s.prefix, suffix: s.suffix, comparator: s.comparator, cents: prices?.[s.market.ticker] }))
     }
     const unitStrikes = ladder.length ? ladder : Object.values(ladders).flat()
-    const cfmt = (v) => (unitStrikes.length ? formatImplied(v, unitStrikes) : v.toFixed(2))
+    const cfmt = (v) => (unitStrikes.length ? formatImplied(v, unitStrikes, 2) : v.toFixed(2))
+    const cfmt3 = (v) => (unitStrikes.length ? formatImplied(v, unitStrikes, 3) : v.toFixed(3))
     const c = seriesCurve(curve.events, curve.resolutions, ladders)
     const realized = c.realized.map((p) => ({ t: p.t, v: p.v, label: 'Realized', title: p.event.title || p.event.event_ticker }))
     const implied = c.implied.map((p) => ({ t: p.t, v: p.v, label: `${p.event.title || p.event.event_ticker} · implied`, title: p.event.title || p.event.event_ticker }))
@@ -206,7 +209,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
         t0={Math.min(...ts) - span * 0.03} t1={Math.max(...ts) + span * 0.03} today={curve.at} hoverMode="nearest" titleAt={monthYear} xTickMax={10}
       />
       const next = implied[0]
-      headValue = next ? cfmt(next.v) : cfmt(realized.at(-1).v)
+      headValue = next ? cfmt3(next.v) : cfmt3(realized.at(-1).v)
       headSub = next ? `Next: ${next.title} · ${implied.length} future event${implied.length === 1 ? '' : 's'} priced` : 'Latest result'
     }
     legend = <div className="prob-legend">
@@ -253,12 +256,12 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
         let lo = multi ? Math.min(...vs) : 0, hi = multi ? Math.max(...vs) : 100
         if (multi) { const pad = Math.max((hi - lo) * 0.25, (ladder[1].strike - ladder[0].strike) / 2 || 0.01); lo -= pad; hi += pad }
         body = <Plot series={[{ id: 'implied', name: multi ? 'Market-implied' : 'Chance', color: SILVER, points: pts, area: true, endLabel: true, width: 1.75 }]}
-          yLo={lo} yHi={hi} yFmt={fmt} t0={pts[0].t} t1={now} titleAt={fullDate} />
+          yLo={lo} yHi={hi} yFmt={fmt2} t0={pts[0].t} t1={now} titleAt={fullDate} />
         const change = pts.at(-1).v - pts[0].v
         headValue = fmt(pts.at(-1).v)
         headChg = { up: change >= 0, text: `${change >= 0 ? '▲' : '▼'} ${multi ? Math.abs(change).toFixed(3) : Math.abs(Math.round(change))} pts` }
       }
-      headSub = multi ? `Median ${nowImplied?.median ? fmt(nowImplied.median.value) : '—'} · ${ladder.length} strikes weighted by price` : "This contract's chance of Yes"
+      headSub = multi ? `Median ${nowImplied?.median ? fmt2(nowImplied.median.value) : '—'} · ${ladder.length} strikes weighted by price` : "This contract's chance of Yes"
       legend = <div className="prob-legend"><span><i className="line" style={{ background: SILVER }} />Market-implied result</span></div>
     }
   }

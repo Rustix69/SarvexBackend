@@ -133,8 +133,8 @@ export function eventStrikes(market, markets) {
 }
 
 /** Formats a value like the ladder's strikes: same unit, one more decimal than the finest strike. */
-export function formatImplied(value, strikes) {
-  const decimals = Math.min(4, Math.max(0, ...strikes.map((s) => (s.text.split('.')[1] || '').length)) + 1)
+export function formatImplied(value, strikes, places) {
+  const decimals = places ?? Math.min(4, Math.max(0, ...strikes.map((s) => (s.text.split('.')[1] || '').length)) + 1)
   const unit = strikes[0] || { prefix: '', suffix: '' }
   return `${unit.prefix}${value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}${unit.suffix}`
 }
