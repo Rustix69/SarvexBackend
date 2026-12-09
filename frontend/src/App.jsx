@@ -965,7 +965,7 @@ function App() {
           busy={busy}
           onBack={() => handleViewNav('futures')}
           onTrade={executeTrade}
-          account={{ authed, balance, positions, orders, margin, marketPrices, marketByTicker, onSelectMarket: handleMarketSelect }}
+          account={{ authed, balance, positions, orders, margin, marketPrices, marketByTicker, onSelectMarket: handleMarketSelect, onCancelOrder: handleCancelOrder }}
         />
       ) : activeView === 'trade' && selectedMarket ? (
         <MarketDetail
@@ -983,7 +983,7 @@ function App() {
           busy={busy}
           onBack={handleMarketsNav}
           onTrade={executeTrade}
-          account={{ authed, balance, positions, orders, margin, marketPrices, marketByTicker, onSelectMarket: handleMarketSelect }}
+          account={{ authed, balance, positions, orders, margin, marketPrices, marketByTicker, onSelectMarket: handleMarketSelect, onCancelOrder: handleCancelOrder }}
         />
       ) : activeView === 'portfolio' ? (
         <PortfolioPage
@@ -2408,79 +2408,132 @@ function SidePanelTabs({ book, fills, market, account }) {
   )
 }
 
-function SideRow({ label, value, tone }) {
-  return <div className="side-row"><span>{label}</span><strong className={tone || ''}>{value}</strong></div>
+// Panel bodies follow orderbook-tabs-design.html: tables for Positions / Orders / Trades, big figure + rows for
+// Balance / Margin. Anything the API does not give us shows "—".
+const sideTime = (ts) => {
+  const d = new Date(ts)
+  return Number.isNaN(d.getTime()) ? '—' : [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
+}
+const sideUsd = (micro) => (micro == null || Number.isNaN(Number(micro)) ? '—' : formatUSDC(micro))
+const sideSigned = (micro) => (micro == null ? '—' : `${micro < 0 ? '−' : '+'}${formatUSDC(Math.abs(micro))}`)
+const sideTone = (micro) => (micro > 0 ? 'metal' : micro < 0 ? 'rose' : '')
+
+function SideKV({ label, value, tone }) {
+  return <div className="sx-kv"><span>{label}</span><b className={tone || ''}>{value}</b></div>
 }
 
 function SideTabBody({ id, fills, market, account }) {
-  const { authed, balance, positions = [], orders = [], margin, marketPrices = {}, marketByTicker = {}, onSelectMarket } = account
-  if (id === 'trades') return <RecentTrades fills={fills} market={market} />
-  if (!authed) return <div className="side-empty">Sign in to see your {SIDE_TABS[id].toLowerCase()}.</div>
+  const { authed, balance, positions = [], orders = [], margin, marketPrices = {}, marketByTicker = {}, onSelectMarket, onCancelOrder } = account
+  const nameOf = (ticker) => { const m = marketByTicker[ticker]; return m ? cardMarketTitle(m) : ticker }
+  if (!authed && (id === 'positions' || id === 'orders')) return <div className="sx-empty">Sign in to see your {SIDE_TABS[id].toLowerCase()}.</div>
 
-  if (id === 'balance') {
-    const cash = balance?.cash_micro_usdc ?? balance?.cashMicroUsdc
-    const held = balance?.held_micro_usdc ?? balance?.heldMicroUsdc
-    const total = balance?.total_micro_usdc ?? balance?.totalMicroUsdc ?? Number(cash || 0) + Number(held || 0)
+  if (id === 'trades') {
+    const scalar = isFutureMarket(market)
+    const latest = [...fills].sort((a, b) => Number(b.global_seq || b.globalSeq || b.seq || 0) - Number(a.global_seq || a.globalSeq || a.seq || 0)).slice(0, 14)
+    if (!latest.length) return <div className="sx-empty">No trades in this market yet.</div>
     return (
-      <div className="side-list">
-        <SideRow label="Total" value={formatUSDC(total)} />
-        <SideRow label="Available" value={formatUSDC(cash)} />
-        <SideRow label="In positions / orders" value={formatUSDC(held)} />
-      </div>
+      <table className="sx-tbl">
+        <thead><tr><th>Time</th><th>Side</th><th>Price</th><th>Qty</th></tr></thead>
+        <tbody>{latest.map((fill) => {
+          const no = (fill.aggressor_side ?? fill.aggressorSide) === 'NO' || (fill.aggressor_side ?? fill.aggressorSide) === 2
+          const price = fill.price_ticks ?? fill.priceTicks
+          return (
+            <tr key={fill.fill_id || fill.fillId || `${fill.global_seq || fill.globalSeq}-${price}-${fill.count}`}>
+              <td>{sideTime(fill.ts)}</td>
+              <td>{scalar ? <span>{futuresFillLabel(fill)}</span> : <span className={no ? 'rose' : 'metal'}>{no ? 'No' : 'Yes'}</span>}</td>
+              <td>{scalar ? formatFuturePrice(market, price) : `${price}¢`}</td>
+              <td>{fill.count}</td>
+            </tr>
+          )
+        })}</tbody>
+      </table>
     )
   }
 
   if (id === 'positions') {
     const open = positions.filter((position) => positionQty(position) !== 0)
-    if (!open.length) return <div className="side-empty">No open positions.</div>
+    if (!open.length) return <div className="sx-empty">No open positions.</div>
     return (
-      <div className="side-list">
-        {open.map((position) => {
+      <table className="sx-tbl">
+        <thead><tr><th>Market</th><th>Qty</th><th>P&amp;L</th></tr></thead>
+        <tbody>{open.map((position) => {
           const m = marketByTicker[position.ticker]
+          const qty = positionQty(position)
+          const scalar = isFutureMarket(m)
           const pnl = livePnlMicro(position, marketPrices[position.ticker] || 0, m)
+          const cost = Math.abs(qty) * positionAvgMicro(position)
           return (
-            <button type="button" className="side-line" key={position.ticker} onClick={() => onSelectMarket?.(position.ticker)}>
-              <span>{position.ticker}</span>
-              <em>{positionQty(position)} ct</em>
-              <strong className={pnlClassName(pnl)}>{formatSignedUSDC(pnl)}</strong>
-            </button>
+            <tr key={position.ticker} className="sx-click" onClick={() => onSelectMarket?.(position.ticker)}>
+              <td>{nameOf(position.ticker)}<span className="sx-s">{position.ticker} · {scalar ? futuresPositionLabel(qty) : qty > 0 ? 'Yes' : 'No'}</span></td>
+              <td>{Math.abs(qty)}<span className="sx-s">avg {scalar ? formatFuturePrice(m, avgPriceTicks(position)) : `${Math.round(positionAvgMicro(position) / 10000)}¢`}</span></td>
+              <td><span className={sideTone(pnl)}>{sideSigned(pnl)}</span><span className="sx-s">{cost > 0 ? `${pnl < 0 ? '−' : '+'}${Math.abs((pnl / cost) * 100).toFixed(1)}%` : '—'}</span></td>
+            </tr>
           )
-        })}
-      </div>
+        })}</tbody>
+      </table>
     )
   }
 
   if (id === 'orders') {
     const active = orders.filter((order) => activeOrderStatus(order.status)).slice(0, 20)
-    if (!active.length) return <div className="side-empty">No open orders.</div>
+    if (!active.length) return <div className="sx-empty">No open orders.</div>
     return (
-      <div className="side-list">
-        {active.map((order, index) => {
+      <table className="sx-tbl">
+        <thead><tr><th>Order</th><th>Price</th><th>Left</th><th /></tr></thead>
+        <tbody>{active.map((order, index) => {
           const m = marketByTicker[order.ticker]
           const scalar = isFutureMarket(m)
           const rawPrice = order.price_ticks || order.priceTicks
           const intent = binaryIntent(order, rawPrice)
+          const total = Number(order.count ?? order.qty ?? order.original_count ?? 0)
+          const filled = Number(order.filled_count ?? order.filledCount ?? 0)
+          const left = Number(order.remaining_count ?? order.remainingCount ?? (total ? total - filled : 0))
+          const tif = order.time_in_force ?? order.timeInForce
           return (
-            <div className="side-line" key={order.order_id || order.orderId || index}>
-              <span>{order.ticker}</span>
-              <em>{scalar ? futuresOrderLabel(order) : `${intent.action} ${intent.side}`}</em>
-              <strong>{scalar ? formatFuturePrice(m, rawPrice) : `${intent.ticks}¢`} · {formatPortfolioOrderStatus(order)}</strong>
-            </div>
+            <tr key={order.order_id || order.orderId || index}>
+              <td><span className={intent.action === 'Sell' ? 'rose' : 'metal'}>{scalar ? futuresOrderLabel(order) : `${intent.action} ${intent.side}`}</span><span className="sx-s">{nameOf(order.ticker)}{tif && typeof tif === 'string' ? ` · ${tif}` : ''}</span></td>
+              <td>{scalar ? formatFuturePrice(m, rawPrice) : `${intent.ticks}¢`}</td>
+              <td>{total ? `${left}/${total}` : left || '—'}</td>
+              <td><button type="button" className="sx-cancel" aria-label="Cancel order" disabled={!onCancelOrder} onClick={() => onCancelOrder?.(order)}>×</button></td>
+            </tr>
           )
-        })}
-      </div>
+        })}</tbody>
+      </table>
+    )
+  }
+
+  // Balance and Margin share the account figures.
+  const cash = Number(balance?.cash_micro_usdc ?? balance?.cashMicroUsdc ?? 0)
+  const held = Number(balance?.held_micro_usdc ?? balance?.heldMicroUsdc ?? 0)
+  const have = authed && balance != null
+  const open = positions.filter((position) => positionQty(position) !== 0)
+  const posValue = open.reduce((t, p) => t + positionValueMicro(p, marketPrices[p.ticker] || 0, marketByTicker[p.ticker]), 0)
+  const unreal = open.reduce((t, p) => t + livePnlMicro(p, marketPrices[p.ticker] || 0, marketByTicker[p.ticker]), 0)
+
+  if (id === 'balance') {
+    return (
+      <>
+        <div className="sx-bigline"><span className="sx-label">Available to trade</span><strong>{have ? formatUSDC(cash) : '—'}</strong></div>
+        <SideKV label="Cash" value={have ? formatUSDC(cash + held) : '—'} />
+        <SideKV label="Held in open orders" value={have ? formatUSDC(held) : '—'} />
+        <SideKV label="Position value" value={have ? formatUSDC(posValue) : '—'} />
+        <SideKV label="Unrealised P&L" value={have ? sideSigned(unreal) : '—'} tone={sideTone(unreal)} />
+      </>
     )
   }
 
   if (id === 'margin') {
-    const events = (margin?.events || []).filter((event) => Number(event.margin_micro_usdc) > 0)
-    if (!margin || !events.length) return <div className="side-empty">No margin in use.</div>
+    const initial = authed && margin ? Number(margin.total_margin_micro_usdc) : null
+    const equity = have ? cash + held + unreal : null
+    const used = initial != null && equity > 0 ? `${Math.round((initial / equity) * 100)}%` : '—'
     return (
-      <div className="side-list">
-        <SideRow label="Portfolio margin" value={formatUSDC(margin.total_margin_micro_usdc)} />
-        <SideRow label="Total saved" value={formatUSDC(margin.savings_micro_usdc)} tone="pnl-positive" />
-        {events.map((event) => <SideRow key={event.event_ticker} label={event.event_ticker} value={formatUSDC(event.margin_micro_usdc)} />)}
-      </div>
+      <>
+        <div className="sx-bigline"><span className="sx-label">Margin used</span><strong>{used}</strong></div>
+        <SideKV label="Equity" value={sideUsd(equity)} />
+        <SideKV label="Initial requirement" value={sideUsd(initial)} />
+        <SideKV label="Maintenance requirement" value="—" />
+        <SideKV label="Headroom" value={initial != null && equity != null ? formatUSDC(equity - initial) : '—'} tone="metal" />
+      </>
     )
   }
   return null
