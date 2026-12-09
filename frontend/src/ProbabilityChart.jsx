@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { eventStrikes, formatImplied, impliedHistory, niceTicks } from './eventImplied'
+import { eventStrikes, formatImplied, impliedFromStrikes, impliedHistory, niceTicks, priceToProb } from './eventImplied'
 import { monotonePath, nearestPoint, pickStrikes, seriesCurve, strikeSeries, timeTicks, valueAt } from './probChartMath'
 
 // Kalshi-style probability chart with three views:
@@ -22,7 +22,7 @@ const SILVER = '#c9c9c9'
 
 const enc = encodeURIComponent
 const fullDate = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
-const dayDate = (t) => new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
+const monthYear = (t) => new Date(t).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })
 
 function Plot({ series, yLo, yHi, yFmt, t0, t1, today, hoverMode = 'step', titleAt, xTickMax = 7 }) {
   const gid = useId().replace(/:/g, '')
@@ -74,20 +74,20 @@ function Plot({ series, yLo, yHi, yFmt, t0, t1, today, hoverMode = 'step', title
         </defs>
         {yTicks.map((v) => <g key={v}>
           <line className="grid" x1={PAD.l} x2={W - PAD.r} y1={y(v)} y2={y(v)} />
-          <text className="axis" x={W - PAD.r + 10} y={y(v) + 4}>{yFmt(v)}</text>
+          <text className="axis" x={W - PAD.r + 10} y={y(v) + 3.5}>{yFmt(v)}</text>
         </g>)}
         {xTicks.map((k) => <text key={k.t} className="axis" x={x(k.t)} y={H - 8} textAnchor={x(k.t) < PAD.l + 24 ? 'start' : 'middle'}>{k.label}</text>)}
         {today != null && today >= t0 && today <= t1 && <g>
-          <line className="today" x1={x(today)} x2={x(today)} y1={PAD.t - 10} y2={H - PAD.b} />
-          <text className="today-label" x={x(today)} y={PAD.t - 14} textAnchor="middle">Today</text>
+          <line className="today" x1={x(today)} x2={x(today)} y1={PAD.t - 6} y2={H - PAD.b} />
+          <text className="today-label" x={x(today) + 6} y={PAD.t + 4}>TODAY</text>
         </g>}
         {visible.map((s) => {
           const pts = s.points.map((p) => ({ x: x(p.t), y: y(p.v) }))
           const line = monotonePath(pts)
           return <g key={s.id}>
             {s.area && pts.length > 1 && <path d={`${line} L${pts.at(-1).x} ${H - PAD.b} L${pts[0].x} ${H - PAD.b} Z`} fill={`url(#${gid}-${s.id})`} />}
-            <path d={line} fill="none" stroke={s.color} strokeWidth={s.width || 1.75} strokeDasharray={s.dashed ? '6 5' : undefined} strokeLinejoin="round" strokeLinecap="round" />
-            {s.marker === 'square' && pts.slice(s.skipFirstMarker ? 1 : 0).map((p, i) => <rect key={i} x={p.x - 4.5} y={p.y - 4.5} width="9" height="9" fill="#0d0d0d" stroke={s.color} strokeWidth="1.75" />)}
+            <path d={line} fill="none" stroke={s.color} strokeWidth={s.width || 1.75} strokeDasharray={s.dashed ? '5 4' : undefined} strokeLinejoin="round" strokeLinecap="round" />
+            {s.marker === 'square' && pts.slice(s.skipFirstMarker ? 1 : 0).map((p, i) => <rect key={i} x={p.x - 4} y={p.y - 4} width="8" height="8" fill="#0d0d0d" stroke={s.color} strokeWidth="1.5" />)}
             {s.endLabel && pts.length > 0 && <g>
               <circle cx={pts.at(-1).x} cy={pts.at(-1).y} r="7" fill="none" stroke={s.color} strokeOpacity=".35" />
               <circle cx={pts.at(-1).x} cy={pts.at(-1).y} r="3.5" fill={s.color} />
@@ -96,9 +96,9 @@ function Plot({ series, yLo, yHi, yFmt, t0, t1, today, hoverMode = 'step', title
         })}
         {hover && <g>
           <line className="cursor" x1={hx} x2={hx} y1={PAD.t} y2={H - PAD.b} />
-          {hover.rows.map((r) => <circle key={r.s.id} cx={x(r.t)} cy={y(r.v)} r="5" fill={r.s.color} stroke="#0d0d0d" strokeWidth="2" />)}
+          {hover.rows.map((r) => <circle key={r.s.id} cx={x(r.t)} cy={y(r.v)} r="4" fill={r.s.color} stroke="#0d0d0d" strokeWidth="2" />)}
         </g>}
-        <text className="watermark" x={W - PAD.r - 6} y={PAD.t + 6} textAnchor="end">SarvaEX</text>
+        <text className="watermark" x={W - PAD.r - 6} y={PAD.t + 14} textAnchor="end">SarvaEX</text>
       </svg>
       {hover && <div className="prob-tip" style={{ left: `${(hx / W) * 100}%`, transform: hx > W * 0.6 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)' }}>
         <div className="prob-tip-title">{titleAt(hover.t)}</div>
@@ -168,7 +168,9 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
   const now = hist.at || curve.at || 0
   const views = [['implied', multi ? 'Implied' : 'Chance'], ['strikes', 'Strikes'], ['curve', 'Series']]
 
-  let body, headValue = null, headSub = '', legend = null
+  // Live read of the whole ladder, used for the header's median and as the value before any history exists.
+  const nowImplied = multi ? impliedFromStrikes(ladder.map((s) => ({ strike: s.strike, comparator: s.comparator, prob: priceToProb(s.cents), ticker: s.market.ticker }))) : null
+  let body, headValue = null, headChg = null, headSub = '', legend
   if (view === 'curve') {
     // Open strikes of every event in this series, priced now.
     const ladders = {}
@@ -181,8 +183,8 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
     const unitStrikes = ladder.length ? ladder : Object.values(ladders).flat()
     const cfmt = (v) => (unitStrikes.length ? formatImplied(v, unitStrikes) : v.toFixed(2))
     const c = seriesCurve(curve.events, curve.resolutions, ladders)
-    const realized = c.realized.map((p) => ({ t: p.t, v: p.v, label: `${p.event.title || p.event.event_ticker} · result` }))
-    const implied = c.implied.map((p) => ({ t: p.t, v: p.v, label: `${p.event.title || p.event.event_ticker} · market-implied` }))
+    const realized = c.realized.map((p) => ({ t: p.t, v: p.v, label: 'Realized', title: p.event.title || p.event.event_ticker }))
+    const implied = c.implied.map((p) => ({ t: p.t, v: p.v, label: `${p.event.title || p.event.event_ticker} · implied`, title: p.event.title || p.event.event_ticker }))
     // The dashed line starts where the realized line ends, as on Kalshi.
     const joined = realized.length > 0 && implied.length > 0
     const all = [...realized, ...implied]
@@ -197,17 +199,17 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
       const span = Math.max(...ts) - Math.min(...ts) || 86_400_000
       body = <Plot
         series={[
-          { id: 'realized', name: 'Result', color: REALIZED, points: realized, width: 2 },
+          { id: 'realized', name: 'Realized', color: REALIZED, points: realized, width: 2 },
           { id: 'implied', name: 'Market-implied', color: SILVER, points: joined ? [realized.at(-1), ...implied] : implied, dashed: true, marker: 'square', skipFirstMarker: joined },
         ]}
         yLo={Math.max(0, Math.min(...vs) - pad)} yHi={Math.max(...vs) + pad} yFmt={cfmt}
-        t0={Math.min(...ts) - span * 0.03} t1={Math.max(...ts) + span * 0.03} today={curve.at} hoverMode="nearest" titleAt={dayDate} xTickMax={10}
+        t0={Math.min(...ts) - span * 0.03} t1={Math.max(...ts) + span * 0.03} today={curve.at} hoverMode="nearest" titleAt={monthYear} xTickMax={10}
       />
       const next = implied[0]
       headValue = next ? cfmt(next.v) : cfmt(realized.at(-1).v)
-      headSub = next ? `Next: ${next.label.replace(' · market-implied', '')}` : 'Latest result'
+      headSub = next ? `Next: ${next.title} · ${implied.length} future event${implied.length === 1 ? '' : 's'} priced` : 'Latest result'
     }
-    if (recurring) legend = <div className="prob-legend">
+    legend = <div className="prob-legend">
       <span><i className="line" style={{ background: REALIZED }} />Realized</span>
       <span><i className="square" style={{ borderColor: SILVER }} />Market-implied, per event</span>
       <span><i className="dash" />Today</span>
@@ -235,7 +237,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
           <i className="line" style={{ background: s.color }} />{s.name} <b>{s.cents == null ? '—' : `${s.cents}%`}</b>
         </button>
       ))}</div>
-      headSub = multi ? `The ${all.length} strikes closest to 50%; click one to hide it` : "This contract's chance of Yes"
+      headSub = multi ? `The ${all.length === 5 ? 'five' : all.length} strikes closest to 50%. Click a strike to hide it.` : "This contract's chance of Yes"
     } else {
       const strikeList = multi ? ladder.map((s) => ({ ticker: s.market.ticker, strike: s.strike, comparator: s.comparator })) : [{ ticker: market.ticker, strike: 0, comparator: 'above' }]
       const nowPrices = Object.fromEntries(strikeList.map((s) => [s.ticker, prices?.[s.ticker]]))
@@ -244,6 +246,7 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
       else if (pts.length < 2) {
         body = <div className="prob-chart-empty">Not enough trades yet to draw this chart.</div>
         if (!multi && own[0].cents != null) headValue = `${own[0].cents}%`
+        if (multi && nowImplied) headValue = fmt(nowImplied.expected)
       }
       else {
         const vs = pts.map((p) => p.v)
@@ -253,9 +256,10 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
           yLo={lo} yHi={hi} yFmt={fmt} t0={pts[0].t} t1={now} titleAt={fullDate} />
         const change = pts.at(-1).v - pts[0].v
         headValue = fmt(pts.at(-1).v)
-        headSub = `${change >= 0 ? '▲' : '▼'} ${multi ? fmt(Math.abs(change)) : `${Math.abs(Math.round(change))} pts`} ${range === 'ALL' ? 'all time' : `past ${range === '1D' ? 'day' : range === '1W' ? 'week' : 'month'}`}`
+        headChg = { up: change >= 0, text: `${change >= 0 ? '▲' : '▼'} ${multi ? Math.abs(change).toFixed(3) : Math.abs(Math.round(change))} pts` }
       }
-      if (multi) legend = <div className="prob-legend"><span><i className="line" style={{ background: SILVER }} />{ladder.length} strikes weighted by their prices</span></div>
+      headSub = multi ? `Median ${nowImplied?.median ? fmt(nowImplied.median.value) : '—'} · ${ladder.length} strikes weighted by price` : "This contract's chance of Yes"
+      legend = <div className="prob-legend"><span><i className="line" style={{ background: SILVER }} />Market-implied result</span></div>
     }
   }
 
@@ -263,9 +267,12 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
     <div className="prob-chart">
       <div className="prob-chart-head">
         <div>
-          <span className="prob-chart-kicker">{view === 'curve' ? 'Realized and market-implied' : view === 'strikes' ? 'Chance by strike' : multi ? 'Market-implied result' : 'Chance'}</span>
-          {headValue && <strong>{headValue}</strong>}
-          {headSub && <small className={headSub.startsWith('▼') ? 'down' : headSub.startsWith('▲') ? 'up' : ''}>{headSub}</small>}
+          <span className="prob-chart-kicker">{view === 'curve' ? 'Realized and market-implied' : view === 'strikes' ? 'Chance by strike' : 'Market-implied result'}</span>
+          <div className="prob-big">
+            <strong>{view === 'strikes' ? '' : headValue ?? '—'}</strong>
+            {headChg && <span className={`prob-chg ${headChg.up ? 'up' : 'down'}`}>{headChg.text}</span>}
+          </div>
+          <div className="prob-sub">{headSub}</div>
         </div>
         <div className="prob-chart-controls">
           {views.length > 1 && <div className="prob-seg" role="tablist" aria-label="Chart view">
@@ -275,15 +282,15 @@ export default function ProbabilityChart({ market, markets, prices, getPublic })
       </div>
       {legend}
       {body}
-      {view !== 'curve' && <div className="prob-chart-ranges" role="tablist" aria-label="Time range">
+      <div className="prob-chart-ranges" role="tablist" aria-label="Time range" style={view === 'curve' ? { visibility: 'hidden' } : undefined}>
         {Object.keys(RANGES).map((r) => <button key={r} type="button" role="tab" aria-selected={r === range} className={r === range ? 'active' : ''} onClick={() => setRange(r)}>{r === 'ALL' ? 'All' : r}</button>)}
-      </div>}
+      </div>
       <div className="prob-foot">
         <details>
           <summary>How is this calculated? +</summary>
           <div className="prob-how">Each strike's Yes price is the chance the result ends above that strike. The chance of each range between two strikes is the difference of their prices; the result is the chance-weighted average of the ranges' middle values (outer ranges sit half a step beyond the ladder). Strikes priced out of order are averaged first. Example: <code>3.00 / 3.25 / 3.50</code> at <code>66¢ / 46¢ / 30¢</code> → <code>3.23%</code>.</div>
         </details>
-        <span>{multi ? `${ladder.length} strikes · ` : ''}updated every minute</span>
+        <span>{multi ? `${ladder.length} strikes · ` : ''}updated just now</span>
       </div>
     </div>
   )

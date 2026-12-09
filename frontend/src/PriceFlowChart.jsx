@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { niceTicks } from './eventImplied'
+import { eventStrikes, niceTicks } from './eventImplied'
 import { monotonePath } from './probChartMath'
 import { MarketStats } from './OrderFlow'
 import { FLOW_RANGES, flowPath, flowSeries, flowTime, fmtUsd, marketStats, timeTickValues } from './orderFlowMath'
@@ -7,9 +7,9 @@ import { FLOW_RANGES, flowPath, flowSeries, flowTime, fmtUsd, marketStats, timeT
 // "Price & order flow": one panel with the mid line, the high/low band and the fills on top, the Yes/No
 // order flow and its running net underneath, both on the same time axis (see the design file).
 //
-// Data the backend has: candles (open/high/low/close per interval) and flow buckets (Yes/No buying per
-// interval). It does not keep bid/ask history, so the line is the closing trade price of each interval, the
-// band is that interval's high-low, and only the axis tags show the live bid and ask.
+// Data the backend has: candles and flow buckets (Yes/No buying per interval). It does not keep bid/ask history,
+// so until it does, the Mid line uses each interval's last trade price (placeholder) and the Bid / Ask band shows
+// the live bid and ask as flat lines, with "—" in the tooltip for past intervals.
 const STEP_MS = { '5m': 300e3, '15m': 900e3, '1h': 3600e3, '4h': 4 * 3600e3, '1d': 86400e3 }
 const MH = 300, FH = 104, FT = 340, H = 470
 const PAD = { l: 8, r: 70, t: 10 }
@@ -17,7 +17,7 @@ const GREEN = '#7fd6a4', ROSE = '#d98a96', SILVER = '#c9c9c9', GOLD = '#c8a96a'
 const REFRESH_MS = 60_000
 const enc = encodeURIComponent
 
-export default function PriceFlowChart({ market, fills, bestBid, bestAsk, getPublic }) {
+export default function PriceFlowChart({ market, markets = [], fills, bestBid, bestAsk, getPublic }) {
   const ticker = market.ticker
   const [range, setRange] = useState('1D')
   const [show, setShow] = useState({ mid: true, band: true, fills: true })
@@ -94,6 +94,8 @@ export default function PriceFlowChart({ market, fills, bestBid, bestAsk, getPub
     return pts.length ? pts : null
   }, [loaded, data, stepMs])
 
+  const own = eventStrikes(market, markets).find((s) => s.market.ticker === ticker)
+  const strikeLabel = own ? `${own.comparator === 'below' ? 'Below' : 'Above'} ${own.prefix}${own.text}${own.suffix}` : ''
   const stats = marketStats(fills, bestBid, bestAsk)
   const liveMid = bestBid && bestAsk ? (bestBid + bestAsk) / 2 : null
   const fmtMid = (v) => `${Number(v.toFixed(1))}%`
@@ -117,8 +119,6 @@ export default function PriceFlowChart({ market, fills, bestBid, bestAsk, getPub
     const shown = hover != null ? pts[hover] : last
     head = { value: fmtMid(hover != null ? shown.mid : liveMid ?? last.mid), change: hover != null ? null : change, at: hover != null ? flowTime(shown.t, range) : null }
 
-    const step = (key) => pts.map((p, i) => `${i ? `H${x(p.t).toFixed(1)} V` : `M${x(p.t).toFixed(1)} `}${y(p[key]).toFixed(1)}`).join(' ') + ` H${x(t1).toFixed(1)}`
-    const bandBack = [...pts].reverse().map((p) => `H${x(p.t).toFixed(1)} V${y(p.lo).toFixed(1)}`).join(' ')
     const inRange = (f) => f.t >= t0 && f.t <= t1
     const mids = pts.map((p) => ({ x: x(p.t), y: y(p.mid) }))
     const ticks = niceTicks(lo, hi, 4)
@@ -162,10 +162,10 @@ export default function PriceFlowChart({ market, fills, bestBid, bestAsk, getPub
           {ticks.map((v) => <g key={v}><line className="grid" x1={PAD.l} x2={plotR} y1={y(v)} y2={y(v)} /><text className="axis" x={plotR + 10} y={y(v) + 3.5}>{v}%</text></g>)}
           {xt.map((t, i) => <text key={i} className="axis" x={Math.min(x(t), plotR)} y={FT + FH + 20} textAnchor={i === 0 ? 'start' : i === xt.length - 1 ? 'end' : 'middle'}>{flowTime(t, range)}</text>)}
           <g clipPath="url(#pfcclip)">
-            {show.band && <>
-              <path d={`${step('hi')} V${y(last.lo).toFixed(1)} ${bandBack} Z`} fill="url(#pfcband)" />
-              <path d={step('hi')} fill="none" stroke={ROSE} strokeOpacity=".55" strokeWidth="1" />
-              <path d={step('lo')} fill="none" stroke={GREEN} strokeOpacity=".55" strokeWidth="1" />
+            {show.band && bestAsk > 0 && bestBid > 0 && <>
+              <rect x={PAD.l} y={y(bestAsk)} width={plotR - PAD.l} height={Math.max(0, y(bestBid) - y(bestAsk))} fill="url(#pfcband)" />
+              <line x1={PAD.l} x2={plotR} y1={y(bestAsk)} y2={y(bestAsk)} stroke={ROSE} strokeOpacity=".55" strokeDasharray="4 3" />
+              <line x1={PAD.l} x2={plotR} y1={y(bestBid)} y2={y(bestBid)} stroke={GREEN} strokeOpacity=".55" strokeDasharray="4 3" />
             </>}
             {show.mid && <path d={monotonePath(mids)} fill="none" stroke={SILVER} strokeWidth="1.75" strokeLinejoin="round" />}
             {show.fills && data.fills.filter(inRange).map((f, i) => {
@@ -206,8 +206,9 @@ export default function PriceFlowChart({ market, fills, bestBid, bestAsk, getPub
         </svg>
         {hp && <div className="pfc-tip" style={{ left: `${(hx / W) * 100}%`, transform: hx > W * 0.62 ? 'translateX(calc(-100% - 14px))' : 'translateX(14px)' }}>
           <div className="pfc-tip-t">{tl}</div>
-          <div className="pfc-tip-r"><i style={{ background: SILVER }} /><span>Close</span><b>{fmtMid(hp.mid)}</b></div>
-          <div className="pfc-tip-r"><i style={{ background: GREEN }} /><span>High / Low</span><b>{hp.hi}¢ / {hp.lo}¢</b></div>
+          <div className="pfc-tip-r"><i style={{ background: SILVER }} /><span>Mid</span><b>{fmtMid(hp.mid)}</b></div>
+          <div className="pfc-tip-r"><i style={{ background: GREEN }} /><span>Bid / Ask</span><b>{hover === pts.length - 1 && bestBid && bestAsk ? `${bestBid}¢ / ${bestAsk}¢` : '—'}</b></div>
+          <div className="pfc-tip-r"><i style={{ background: '#3f3f3f' }} /><span>Spread</span><b>{hover === pts.length - 1 && bestBid && bestAsk ? `${bestAsk - bestBid}¢` : '—'}</b></div>
           <div className="pfc-tip-r"><i style={{ background: 'linear-gradient(90deg,#7fd6a4 50%,#d98a96 50%)' }} /><span>Fills</span><b>{hp.fills ? <><span className="y">{hp.yesN} Yes</span> · <span className="n">{hp.noN} No</span></> : 'none'}</b></div>
           <div className="pfc-tip-r"><i style={{ background: GOLD }} /><span>Volume</span><b>{fmtUsd(hp.yes + hp.no)}</b></div>
         </div>}
@@ -226,7 +227,7 @@ export default function PriceFlowChart({ market, fills, bestBid, bestAsk, getPub
   return (
     <section className="pfc" aria-label="Price and order flow chart">
       <div className="pfc-head">
-        <span className="pfc-label">Implied probability</span>
+        <span className="pfc-label">Implied probability{strikeLabel ? ` · ${strikeLabel}` : ''}</span>
         <div className="pfc-big">
           <strong>{head.value ?? '—'}</strong>
           {head.change != null && <span className={`pfc-chg ${head.change >= 0 ? 'up' : 'down'}`}>{head.change >= 0 ? '▲' : '▼'} {Math.abs(head.change).toFixed(1)} pts</span>}
@@ -236,14 +237,14 @@ export default function PriceFlowChart({ market, fills, bestBid, bestAsk, getPub
       <MarketStats stats={stats} />
       <div className="pfc-layers">
         {layer('mid', 'Mid', { background: SILVER, height: 2 })}
-        {layer('band', 'High / Low', { background: `linear-gradient(180deg,${ROSE} 0 1px,rgba(201,201,201,.12) 1px 9px,${GREEN} 9px 10px)`, height: 10 })}
+        {layer('band', 'Bid / Ask', { background: `linear-gradient(180deg,${ROSE} 0 1px,rgba(201,201,201,.12) 1px 9px,${GREEN} 9px 10px)`, height: 10 })}
         {layer('fills', 'Fills', { width: 9, height: 9, borderRadius: '50%', background: `linear-gradient(90deg,${GREEN} 50%,${ROSE} 50%)` })}
       </div>
       <div ref={wrap}>{plot}</div>
       <div className="pfc-ranges" role="tablist" aria-label="Range">
         {Object.keys(FLOW_RANGES).map((r) => <button key={r} type="button" role="tab" aria-selected={r === range} className={r === range ? 'active' : ''} onClick={() => { setRange(r); setHover(null) }}>{r === 'ALL' ? 'All' : r}</button>)}
       </div>
-      <div className="pfc-foot"><span>{closeText}</span><span>Line = last trade per interval · tags = live bid / ask</span></div>
+      <div className="pfc-foot"><span>{closeText}</span><span>Mid = halfway between best bid and best ask</span></div>
     </section>
   )
 }

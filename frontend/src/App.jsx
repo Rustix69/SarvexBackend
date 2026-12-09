@@ -2539,7 +2539,7 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
         </div>
         {chartMode === 'probability'
           ? <section className="binary-chart-shell"><ProbabilityChart market={market} markets={watchlist} prices={marketPrices} getPublic={getPublic} /></section>
-          : <PriceFlowChart key={market.ticker} market={market} fills={fills} bestBid={bestBid} bestAsk={bestAsk} getPublic={getPublic} />}
+          : <PriceFlowChart key={market.ticker} market={market} markets={watchlist} fills={fills} bestBid={bestBid} bestAsk={bestAsk} getPublic={getPublic} />}
 
         <EventLadder market={market} markets={watchlist} prices={marketPrices} onSelect={onSelect} />
 
