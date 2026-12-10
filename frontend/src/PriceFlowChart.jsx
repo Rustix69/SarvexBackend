@@ -7,9 +7,10 @@ import { FLOW_RANGES, flowPath, flowSeries, flowTime, fmtUsd, marketStats, timeT
 // "Price & order flow": one panel with the mid line, the high/low band and the fills on top, the Yes/No
 // order flow and its running net underneath, both on the same time axis (see the design file).
 //
-// Data the backend has: candles and flow buckets (Yes/No buying per interval). It does not keep bid/ask history,
-// so until it does, the Mid line uses each interval's last trade price (placeholder) and the Bid / Ask band shows
-// the live bid and ask as flat lines, with "—" in the tooltip for past intervals.
+// Data: candles (last trade per interval), flow buckets (Yes/No buying per interval) and quote history (the best
+// bid and ask, sampled by gw-rest every minute: GET /v1/markets/{t}/quotes). Mid and the Bid / Ask band come from
+// the quotes. Before the sampler started there are no quotes, so those early intervals fall back to the last
+// trade price (dashed line, no band, "—" in the tooltip).
 const STEP_MS = { '5m': 300e3, '15m': 900e3, '1h': 3600e3, '4h': 4 * 3600e3, '1d': 86400e3 }
 const MH = 300, FH = 104, FT = 340, H = 470
 const PAD = { l: 8, r: 70, t: 10 }
@@ -21,7 +22,7 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
   const ticker = market.ticker
   const [range, setRange] = useState('1D')
   const [show, setShow] = useState({ mid: true, band: true, fills: true })
-  const [data, setData] = useState({ key: '', candles: [], flow: [], fills: [], at: 0 })
+  const [data, setData] = useState({ key: '', candles: [], flow: [], fills: [], quotes: [], seed: null, at: 0 })
   const [hover, setHover] = useState(null)
   const wrap = useRef(null)
   const [W, setW] = useState(800)
@@ -43,9 +44,10 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
     const step = STEP_MS[r.interval]
     const limit = r.ms ? Math.min(500, Math.ceil(r.ms / step) + 1) : 365
     const load = async () => {
-      const [c, f] = await Promise.all([
+      const [c, f, qh] = await Promise.all([
         getPublic(`/v1/markets/${enc(ticker)}/candles?interval=${r.interval}&limit=${limit}`).catch(() => null),
         getPublic(flowPath(ticker, range)).catch(() => null),
+        getPublic(`/v1/markets/${enc(ticker)}/quotes?interval=${r.interval}&limit=${limit}${r.ms ? `&from=${enc(new Date(Date.now() - r.ms).toISOString())}` : ''}`).catch(() => null),
       ])
       // Fills come oldest first, so one request would only cover the start of a busy window. Sample the window in
       // equal slices instead, so the bubbles spread across the whole chart.
@@ -61,7 +63,7 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
       }))
       const fl = { fills: parts.flat() }
       const bubbles = (fl?.fills || []).map((x) => ({ t: Date.parse(x.ts), price: Number(x.price_ticks), qty: Number(x.count || 1), side: x.aggressor_side === 'NO' ? 'no' : 'yes' })).filter((x) => Number.isFinite(x.t))
-      if (on) setData({ key, candles: c?.candles || [], flow: flowSeries(f), fills: bubbles, at: Date.now() })
+      if (on) setData({ key, candles: c?.candles || [], flow: flowSeries(f), fills: bubbles, quotes: qh?.quotes || [], seed: qh?.seed || null, at: Date.now() })
     }
     load()
     const timer = setInterval(load, REFRESH_MS)
@@ -73,23 +75,35 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
 
   // One point per interval from the first candle to now; an interval with no trade carries the last close.
   const model = useMemo(() => {
-    if (!loaded || !data.candles.length) return null
+    if (!loaded) return null
     const byT = new Map(data.candles.map((c) => [Date.parse(c.ts), c]))
     const flowBy = new Map(data.flow.map((f) => [f.t, f]))
-    const start = Math.min(...byT.keys())
-    const end = Math.max(...byT.keys(), Math.floor(data.at / stepMs) * stepMs)
+    const quoteBy = new Map(data.quotes.map((q) => [Date.parse(q.ts), q]))
+    const firsts = [...byT.keys(), ...quoteBy.keys()]
+    if (!firsts.length) return null
+    const start = Math.min(...firsts)
+    const end = Math.max(...firsts, Math.floor(data.at / stepMs) * stepMs)
     const pts = []
     let close = null
     let net = 0
+    // The last quote before the window seeds the first intervals.
+    let quote = data.seed && data.seed.bid != null && data.seed.ask != null ? data.seed : null
+    let mid = quote ? quote.mid : null
     for (let t = start, n = 0; t <= end && n < 600; t += stepMs, n += 1) {
       const c = byT.get(t)
       if (c) close = Number(c.close)
-      if (close == null) continue
+      const q = quoteBy.get(t)
+      if (q) {
+        if (q.bid != null && q.ask != null) { quote = q; mid = q.mid } else if (quote) quote = { ...quote, bid: q.bid ?? quote.bid, ask: q.ask ?? quote.ask }
+      }
+      const est = mid == null
+      const value = est ? close : mid
+      if (value == null) continue
       const fl = flowBy.get(t)
       const yes = fl?.yes || 0
       const no = fl?.no || 0
       net += yes - no
-      pts.push({ t, mid: close, hi: c ? Number(c.high) : close, lo: c ? Number(c.low) : close, yes, no, fills: fl?.fills || 0, yesN: fl?.yesContracts || 0, noN: fl?.noContracts || 0, net })
+      pts.push({ t, mid: value, est, bid: quote?.bid ?? null, ask: quote?.ask ?? null, hi: c ? Number(c.high) : value, lo: c ? Number(c.low) : value, yes, no, fills: fl?.fills || 0, yesN: fl?.yesContracts || 0, noN: fl?.noContracts || 0, net })
     }
     return pts.length ? pts : null
   }, [loaded, data, stepMs])
@@ -105,10 +119,11 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
   if (!loaded) plot = <div className="pfc-empty">Loading…</div>
   else if (!model) plot = <div className="pfc-empty">No trades in this range yet.</div>
   else {
-    const pts = model
+    // The latest interval ends on the live book, so the chart meets the axis tags.
+    const pts = model.map((p, i) => (i === model.length - 1 && bestBid && bestAsk ? { ...p, bid: bestBid, ask: bestAsk, mid: (bestBid + bestAsk) / 2, est: false } : p))
     const t0 = pts[0].t
     const t1 = pts.at(-1).t + stepMs * 0.6
-    const lows = pts.map((p) => p.lo), highs = pts.map((p) => p.hi)
+    const lows = pts.map((p) => (p.est ? p.lo : Math.min(p.lo, p.bid ?? p.lo))), highs = pts.map((p) => (p.est ? p.hi : Math.max(p.hi, p.ask ?? p.hi)))
     let lo = Math.min(...lows, bestBid || Infinity), hi = Math.max(...highs, bestAsk || -Infinity)
     const pad = Math.max(1, (hi - lo) * 0.08)
     lo -= pad; hi += pad
@@ -120,7 +135,15 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
     head = { value: fmtMid(hover != null ? shown.mid : liveMid ?? last.mid), change: hover != null ? null : change, at: hover != null ? flowTime(shown.t, range) : null }
 
     const inRange = (f) => f.t >= t0 && f.t <= t1
+    const firstReal = pts.findIndex((p) => !p.est)
     const mids = pts.map((p) => ({ x: x(p.t), y: y(p.mid) }))
+    const realPts = firstReal < 0 ? [] : mids.slice(firstReal)
+    const estPts = firstReal < 0 ? mids : mids.slice(0, firstReal + 1)
+    // Bid / ask as steps over the intervals that have a quote.
+    const quoted = pts.filter((p) => !p.est && p.bid != null && p.ask != null)
+    const step = (list, key) => list.map((p, i) => `${i ? `H${x(p.t).toFixed(1)} V` : `M${x(p.t).toFixed(1)} `}${y(p[key]).toFixed(1)}`).join(' ') + ` H${x(t1).toFixed(1)}`
+    // Back along the bid steps, right to left, to close the band.
+    const bandBack = quoted.slice(1).map((_, k) => { const i = quoted.length - 1 - k; return `H${x(quoted[i].t).toFixed(1)} V${y(quoted[i - 1].bid).toFixed(1)} ` }).join('')
     const ticks = niceTicks(lo, hi, 4)
 
     // Axis tags: ask (rose), mid (silver), bid (green), nudged apart so they never overlap.
@@ -162,12 +185,13 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
           {ticks.map((v) => <g key={v}><line className="grid" x1={PAD.l} x2={plotR} y1={y(v)} y2={y(v)} /><text className="axis" x={plotR + 10} y={y(v) + 3.5}>{v}%</text></g>)}
           {xt.map((t, i) => <text key={i} className="axis" x={Math.min(x(t), plotR)} y={FT + FH + 20} textAnchor={i === 0 ? 'start' : i === xt.length - 1 ? 'end' : 'middle'}>{flowTime(t, range)}</text>)}
           <g clipPath="url(#pfcclip)">
-            {show.band && bestAsk > 0 && bestBid > 0 && <>
-              <rect x={PAD.l} y={y(bestAsk)} width={plotR - PAD.l} height={Math.max(0, y(bestBid) - y(bestAsk))} fill="url(#pfcband)" />
-              <line x1={PAD.l} x2={plotR} y1={y(bestAsk)} y2={y(bestAsk)} stroke={ROSE} strokeOpacity=".55" strokeDasharray="4 3" />
-              <line x1={PAD.l} x2={plotR} y1={y(bestBid)} y2={y(bestBid)} stroke={GREEN} strokeOpacity=".55" strokeDasharray="4 3" />
+            {show.band && quoted.length > 1 && <>
+              <path d={`${step(quoted, 'ask')} V${y(quoted.at(-1).bid).toFixed(1)} ${bandBack}Z`} fill="url(#pfcband)" />
+              <path d={step(quoted, 'ask')} fill="none" stroke={ROSE} strokeOpacity=".55" strokeWidth="1" />
+              <path d={step(quoted, 'bid')} fill="none" stroke={GREEN} strokeOpacity=".55" strokeWidth="1" />
             </>}
-            {show.mid && <path d={monotonePath(mids)} fill="none" stroke={SILVER} strokeWidth="1.75" strokeLinejoin="round" />}
+            {show.mid && estPts.length > 1 && <path d={monotonePath(estPts)} fill="none" stroke={SILVER} strokeOpacity=".5" strokeWidth="1.5" strokeDasharray="3 3" strokeLinejoin="round" />}
+            {show.mid && realPts.length > 1 && <path d={monotonePath(realPts)} fill="none" stroke={SILVER} strokeWidth="1.75" strokeLinejoin="round" />}
             {show.fills && data.fills.filter(inRange).map((f, i) => {
               const c = f.side === 'no' ? ROSE : GREEN
               return <circle key={i} cx={x(f.t).toFixed(1)} cy={y(f.price).toFixed(1)} r={(2 + Math.sqrt(f.qty) / 7).toFixed(1)} fill={c} fillOpacity=".18" stroke={c} strokeOpacity=".85" strokeWidth="1" />
@@ -207,8 +231,8 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
         {hp && <div className="pfc-tip" style={{ left: `${(hx / W) * 100}%`, transform: hx > W * 0.62 ? 'translateX(calc(-100% - 14px))' : 'translateX(14px)' }}>
           <div className="pfc-tip-t">{tl}</div>
           <div className="pfc-tip-r"><i style={{ background: SILVER }} /><span>Mid</span><b>{fmtMid(hp.mid)}</b></div>
-          <div className="pfc-tip-r"><i style={{ background: GREEN }} /><span>Bid / Ask</span><b>{hover === pts.length - 1 && bestBid && bestAsk ? `${bestBid}¢ / ${bestAsk}¢` : '—'}</b></div>
-          <div className="pfc-tip-r"><i style={{ background: '#3f3f3f' }} /><span>Spread</span><b>{hover === pts.length - 1 && bestBid && bestAsk ? `${bestAsk - bestBid}¢` : '—'}</b></div>
+          <div className="pfc-tip-r"><i style={{ background: GREEN }} /><span>Bid / Ask</span><b>{!hp.est && hp.bid != null && hp.ask != null ? `${hp.bid}¢ / ${hp.ask}¢` : '—'}</b></div>
+          <div className="pfc-tip-r"><i style={{ background: '#3f3f3f' }} /><span>Spread</span><b>{!hp.est && hp.bid != null && hp.ask != null ? `${hp.ask - hp.bid}¢` : '—'}</b></div>
           <div className="pfc-tip-r"><i style={{ background: 'linear-gradient(90deg,#7fd6a4 50%,#d98a96 50%)' }} /><span>Fills</span><b>{hp.fills ? <><span className="y">{hp.yesN} Yes</span> · <span className="n">{hp.noN} No</span></> : 'none'}</b></div>
           <div className="pfc-tip-r"><i style={{ background: GOLD }} /><span>Volume</span><b>{fmtUsd(hp.yes + hp.no)}</b></div>
         </div>}

@@ -50,6 +50,7 @@ mod chart_math;
 mod charts;
 mod expansion;
 mod notifications;
+mod quotes;
 mod rate_limit;
 mod telemetry;
 mod triggers;
@@ -260,6 +261,7 @@ async fn main() -> anyhow::Result<()> {
         )?,
     };
     tokio::spawn(triggers::run_trigger_engine(state.clone()));
+    tokio::spawn(quotes::run_sampler(state.clone()));
     admin_sync::spawn(state.pool.clone(), state.auth.clone());
     let sync_auth = state.auth.clone();
     let port = env::var("HTTP_PORT").unwrap_or_else(|_| "18080".to_owned());
@@ -349,6 +351,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/markets/{ticker}/trades", get(expansion::list_market_trades))
         .route("/v1/markets/{ticker}/candles", get(expansion::list_candles))
         .route("/v1/markets/{ticker}/flow", get(charts::market_flow))
+        .route("/v1/markets/{ticker}/quotes", get(quotes::market_quotes))
         .route("/v1/events/{event_ticker}/implied", get(charts::event_implied))
         .route("/v1/events/{event_ticker}/implied/history", get(charts::event_implied_history))
         .route("/v1/series/{series_ticker}/curve", get(charts::series_curve))
