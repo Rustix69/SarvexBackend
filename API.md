@@ -138,7 +138,7 @@ The current REST gateway exposes these routes:
 |---|---|---|---|
 | `GET` | `/healthz`, `/readyz`, `/metrics`, `/v1/health/overview` | No | No |
 | `POST` | `/v1/auth/register`, `/v1/auth/login` | No | No |
-| `GET` | `/v1/markets`, `/v1/markets/{ticker}`, `/v1/markets/{ticker}/orderbook`, `/v1/markets/{ticker}/fills`, `/v1/markets/{ticker}/open-interest`, `/v1/markets/{ticker}/settlement`, `/v1/series`, `/v1/events`, `/v1/events/{event_ticker}`, `/v1/events/{event_ticker}/resolution`, `/v1/events/{event_ticker}/implied`, `/v1/events/{event_ticker}/implied/history`, `/v1/series/{series_ticker}/curve`, `/v1/markets/{ticker}/flow` | No | No |
+| `GET` | `/v1/markets`, `/v1/markets/{ticker}`, `/v1/markets/{ticker}/orderbook`, `/v1/markets/{ticker}/fills`, `/v1/markets/{ticker}/open-interest`, `/v1/markets/{ticker}/settlement`, `/v1/series`, `/v1/events`, `/v1/events/{event_ticker}`, `/v1/events/{event_ticker}/resolution`, `/v1/events/{event_ticker}/implied`, `/v1/events/{event_ticker}/implied/history`, `/v1/series/{series_ticker}/curve`, `/v1/markets/{ticker}/flow`, `/v1/markets/{ticker}/quotes` | No | No |
 | `GET` | `/v1/orders`, `/v1/orders/{order_id}`, `/v1/account/profile`, `/v1/account/balance`, `/v1/account/risk`, `/v1/account/history`, `/v1/account/fills`, `/v1/positions`, `/v1/positions/{ticker}` | Yes | No |
 | `GET` | `/v1/account/api-keys` | Yes | No |
 | `POST` | `/v1/account/api-keys` | Yes | No |
@@ -399,7 +399,14 @@ GET /v1/events/{event_ticker}/implied
 GET /v1/events/{event_ticker}/implied/history?interval=1h&from=<RFC3339|unix>&to=<RFC3339|unix>&limit=500
 GET /v1/series/{series_ticker}/curve?limit=100
 GET /v1/markets/{ticker}/flow?interval=15m&from=&to=&limit=500
+GET /v1/markets/{ticker}/quotes?interval=15m&from=&to=&limit=500
 ```
+
+**Quote history.** gw-rest samples the best bid and ask of every open market once a minute and keeps 30 days
+(a row is stored when the quote changes, and at least every 15 minutes). `quotes` returns the last quote in each
+bucket, oldest first: `{ts, bid, ask, mid}` in cents; a side is `null` when that side of the book was empty and
+`mid` is set only when both are quoted. `seed` is the last quote before `from` (or `null`) so a chart can carry
+it into the first buckets. History starts on the day the sampler shipped.
 
 **Implied result.** For an event whose binary contracts are strikes (`SX-{EVENT}-T{strike}`, above or below
 the strike), the result the market implies is the probability-weighted average of the ranges between
