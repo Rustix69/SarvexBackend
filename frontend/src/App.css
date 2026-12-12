@@ -2653,8 +2653,10 @@ button.book-row:hover, button.book-row:focus-visible { outline: 1px solid curren
 .side-tabs { display: flex; align-items: stretch; height: 40px; background: #0a0a0a; border: 1px solid #262626; border-bottom: 0; }
 .side-tablist { display: flex; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none; }
 .side-tablist::-webkit-scrollbar { display: none; }
-.side-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 0 10px; border: 0; border-right: 1px solid #262626; border-radius: 0; background: transparent;
+.side-tab { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 0; min-width: 0; overflow: hidden; padding: 0 10px; border: 0; border-right: 1px solid #262626; border-radius: 0; background: transparent;
   color: #8a8a8a; font: 400 10.5px var(--pf-mono, "JetBrains Mono", ui-monospace, monospace); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; cursor: pointer; }
+.side-tab:last-child { border-right: 0; }
+.side-tablist[data-n="1"] .side-nm, .side-tablist[data-n="2"] .side-nm, .side-tablist[data-n="3"] .side-nm { display: inline; overflow: hidden; text-overflow: ellipsis; }
 .side-tab:hover { color: #e8e8e8; background: #101010; }
 .side-tab[aria-selected="true"] { color: #e8e8e8; background: #0d0d0d; gap: 8px; padding: 0 12px; }
 .side-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: #c9c9c9; }

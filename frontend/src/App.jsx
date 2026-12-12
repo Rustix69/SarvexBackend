@@ -2357,7 +2357,7 @@ function SidePanelTabs({ book, fills, market, account }) {
         onKeyDown={(event) => nudge('w')(event)}
       />
       <div className="side-tabs">
-        <div className="side-tablist" role="tablist">
+        <div className="side-tablist" role="tablist" data-n={tabs.open.length}>
           {tabs.open.map((id) => {
             const selected = tabs.active === id
             return (
