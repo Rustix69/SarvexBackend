@@ -113,6 +113,8 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
   const stats = marketStats(fills, bestBid, bestAsk)
   const liveMid = bestBid && bestAsk ? (bestBid + bestAsk) / 2 : null
   const fmtMid = (v) => `${Number(v.toFixed(1))}%`
+  // While hovering, the mid is shown as a price in cents.
+  const fmtCents = (v) => `${Number(v.toFixed(1))}¢`
 
   let plot
   let head = { value: liveMid != null ? fmtMid(liveMid) : null, change: null }
@@ -132,7 +134,7 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
     const last = pts.at(-1)
     const change = last.mid - pts[0].mid
     const shown = hover != null ? pts[hover] : last
-    head = { value: fmtMid(hover != null ? shown.mid : liveMid ?? last.mid), change: hover != null ? null : change, at: hover != null ? flowTime(shown.t, range) : null }
+    head = { value: hover != null ? fmtCents(shown.mid) : fmtMid(liveMid ?? last.mid), change: hover != null ? null : change, at: hover != null ? flowTime(shown.t, range) : null }
 
     const inRange = (f) => f.t >= t0 && f.t <= t1
     const firstReal = pts.findIndex((p) => !p.est)
@@ -224,13 +226,13 @@ export default function PriceFlowChart({ market, markets = [], fills, bestBid, b
             <line x1={hx} x2={hx} y1={PAD.t} y2={FT + FH} stroke="#5a5a5a" />
             <line x1={PAD.l} x2={plotR} y1={hy} y2={hy} stroke="#5a5a5a" strokeDasharray="2 3" />
             <circle cx={hx} cy={hy} r="4.5" fill="#0d0d0d" stroke={SILVER} strokeWidth="2" />
-            <rect x={plotR + 4} y={hy - 8} width="50" height="16" fill="#3f3f3f" /><text className="tag" x={plotR + 29} y={hy + 3.5} textAnchor="middle" fill="#e8e8e8">{fmtMid(hp.mid)}</text>
+            <rect x={plotR + 4} y={hy - 8} width="50" height="16" fill="#3f3f3f" /><text className="tag" x={plotR + 29} y={hy + 3.5} textAnchor="middle" fill="#e8e8e8">{fmtCents(hp.mid)}</text>
             <rect x={tx} y={FT + FH + 8} width={tw} height="16" fill="#3f3f3f" /><text className="tag" x={tx + tw / 2} y={FT + FH + 19.5} textAnchor="middle" fill="#e8e8e8">{tl}</text>
           </g>}
         </svg>
         {hp && <div className="pfc-tip" style={{ left: `${(hx / W) * 100}%`, transform: hx > W * 0.62 ? 'translateX(calc(-100% - 14px))' : 'translateX(14px)' }}>
           <div className="pfc-tip-t">{tl}</div>
-          <div className="pfc-tip-r"><i style={{ background: SILVER }} /><span>Mid</span><b>{fmtMid(hp.mid)}</b></div>
+          <div className="pfc-tip-r"><i style={{ background: SILVER }} /><span>Mid</span><b>{fmtCents(hp.mid)}</b></div>
           <div className="pfc-tip-r"><i style={{ background: GREEN }} /><span>Bid / Ask</span><b>{!hp.est && hp.bid != null && hp.ask != null ? `${hp.bid}¢ / ${hp.ask}¢` : '—'}</b></div>
           <div className="pfc-tip-r"><i style={{ background: '#3f3f3f' }} /><span>Spread</span><b>{!hp.est && hp.bid != null && hp.ask != null ? `${hp.ask - hp.bid}¢` : '—'}</b></div>
           <div className="pfc-tip-r"><i style={{ background: 'linear-gradient(90deg,#7fd6a4 50%,#d98a96 50%)' }} /><span>Fills</span><b>{hp.fills ? <><span className="y">{hp.yesN} Yes</span> · <span className="n">{hp.noN} No</span></> : 'none'}</b></div>
