@@ -50,6 +50,7 @@ mod chart_math;
 mod charts;
 mod expansion;
 mod notifications;
+mod comms;
 mod quotes;
 mod rate_limit;
 mod telemetry;
@@ -352,6 +353,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/v1/markets/{ticker}/candles", get(expansion::list_candles))
         .route("/v1/markets/{ticker}/flow", get(charts::market_flow))
         .route("/v1/markets/{ticker}/quotes", get(quotes::market_quotes))
+        .route("/v1/announcements", get(comms::list_announcements))
+        .route("/v1/announcements/read", post(comms::mark_read))
+        .route("/v1/announcements/{announcement_id}", get(comms::get_announcement))
+        .route("/v1/polls", get(comms::list_polls))
+        .route("/v1/polls/{poll_id}", get(comms::get_poll))
+        .route("/v1/polls/{poll_id}/vote", post(comms::vote).delete(comms::unvote))
         .route("/v1/events/{event_ticker}/implied", get(charts::event_implied))
         .route("/v1/events/{event_ticker}/implied/history", get(charts::event_implied_history))
         .route("/v1/series/{series_ticker}/curve", get(charts::series_curve))

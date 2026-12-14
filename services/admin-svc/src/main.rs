@@ -9,7 +9,9 @@ async fn main() -> anyhow::Result<()> {
     auth::bootstrap(&pool, &cfg).await?;
     let port = env::var("HTTP_PORT").unwrap_or_else(|_| "8090".to_owned());
     admin_svc::snapshots::spawn(pool.clone());
+    admin_svc::comms::spawn_job(pool.clone());
     let state = AppState::new(pool, cfg)?;
+    admin_svc::comms::spawn_listener(state.pool.clone(), state.comms_live.clone());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     tracing::info!(%port, "admin-svc listening");
     axum::serve(

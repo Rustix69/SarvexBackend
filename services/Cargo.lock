@@ -10,6 +10,7 @@ dependencies = [
  "anyhow",
  "axum 0.8.9",
  "chrono",
+ "futures-util",
  "hmac",
  "http-body-util",
  "jsonwebtoken",

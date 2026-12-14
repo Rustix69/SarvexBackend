@@ -5,6 +5,8 @@
 //! * `lifecycle` – contract state changes (opened, closed, settled…). NOTIFY `market_lifecycle`.
 //! * `ticker`    – last price and rolling 24h statistics per market, on every trade.
 //! * `candles`   – the live OHLCV candle for one market and interval.
+//! * `announcements` – platform announcements and votes opening/closing (NOTIFY `announcements`),
+//!   plus vote counts for signed-in subscribers (NOTIFY `poll_counts`, batched). Migration 000037.
 //!
 //! `orders` and `lifecycle` come from database triggers (migration 000023) so every writer is
 //! covered, including orders expired by the sweeper and contracts closed by SQL. One
@@ -17,6 +19,12 @@ pub(crate) const PG_ORDER_EVENTS: &str = "order_events";
 pub(crate) const PG_NOTIFICATIONS: &str = "account_notifications";
 pub(crate) const PG_MARKET_LIFECYCLE: &str = "market_lifecycle";
 pub(crate) const PG_EXCHANGE_STATUS: &str = "exchange_status";
+/// Platform announcements and poll openings/closings (migration 000037), public.
+pub(crate) const PG_ANNOUNCEMENTS: &str = "announcements";
+/// Vote counts after every vote; batched per poll before going to signed-in subscribers.
+pub(crate) const PG_POLL_COUNTS: &str = "poll_counts";
+/// At most one `poll_counts` message per poll per connection in this window.
+const POLL_COUNTS_EVERY: Duration = Duration::from_secs(10);
 /// How long in-memory 24h statistics are trusted before being re-read from the database.
 const TICKER_REFRESH: Duration = Duration::from_secs(60);
 
@@ -31,7 +39,7 @@ pub(crate) async fn run_pg_listener(pool: sqlx::PgPool, tx: broadcast::Sender<Pg
     loop {
         match sqlx::postgres::PgListener::connect_with(&pool).await {
             Ok(mut listener) => {
-                if let Err(error) = listener.listen_all([PG_ORDER_EVENTS, PG_MARKET_LIFECYCLE, PG_EXCHANGE_STATUS, PG_NOTIFICATIONS]).await {
+                if let Err(error) = listener.listen_all([PG_ORDER_EVENTS, PG_MARKET_LIFECYCLE, PG_EXCHANGE_STATUS, PG_NOTIFICATIONS, PG_ANNOUNCEMENTS, PG_POLL_COUNTS]).await {
                     tracing::warn!(%error, "gw-ws could not LISTEN; retrying");
                 } else {
                     tracing::info!("gw-ws listening for order and lifecycle events");
@@ -58,7 +66,7 @@ pub(crate) async fn run_pg_listener(pool: sqlx::PgPool, tx: broadcast::Sender<Pg
 }
 
 pub(crate) fn is_extended_channel(channel: &str) -> bool {
-    matches!(channel, "orders" | "ticker" | "candles" | "lifecycle" | "exchange" | "notifications")
+    matches!(channel, "orders" | "ticker" | "candles" | "lifecycle" | "exchange" | "notifications" | "announcements")
 }
 
 /// Candle intervals and their length in seconds (same set as `GET /v1/markets/{t}/candles`).
@@ -361,6 +369,71 @@ async fn forward_pg_events(
     }
 }
 
+/// The announcement-channel message types gw-ws passes on; anything else on the NOTIFY channel is dropped.
+const ANNOUNCEMENT_TYPES: &[&str] = &["announcement", "announcement_withdrawn", "poll_opened", "poll_closed"];
+
+/// A NOTIFY payload from `announcements` as the frame subscribers get, or `None` for an unknown type.
+pub(crate) fn announcement_frame(payload: &Value) -> Option<Value> {
+    let kind = payload.get("type").and_then(Value::as_str)?;
+    ANNOUNCEMENT_TYPES.contains(&kind).then(|| payload.clone())
+}
+
+/// A `poll_counts` NOTIFY payload as `(poll_id, frame)`.
+pub(crate) fn poll_counts_frame(payload: &Value) -> Option<(i64, Value)> {
+    let poll_id = payload.get("poll_id").and_then(Value::as_i64)?;
+    let interested = payload.get("interested").and_then(Value::as_i64)?;
+    let not_interested = payload.get("not_interested").and_then(Value::as_i64)?;
+    Some((
+        poll_id,
+        json!({"type": "poll_counts", "poll_id": poll_id, "interested": interested, "not_interested": not_interested, "total": interested + not_interested}),
+    ))
+}
+
+/// The `announcements` channel. Announcements and poll openings/closings go to everyone at once; vote
+/// counts only to signed-in subscribers (logged-out visitors never see counts), at most one message per
+/// poll every POLL_COUNTS_EVERY, carrying the latest numbers.
+async fn run_announcements(mut rx: broadcast::Receiver<PgEvent>, signed_in: bool, tx: mpsc::Sender<Value>) {
+    let mut pending: HashMap<i64, Value> = HashMap::new();
+    let mut tick = tokio::time::interval(POLL_COUNTS_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            received = rx.recv() => match received {
+                Ok(event) if event.channel == PG_ANNOUNCEMENTS => {
+                    let Some(frame) = announcement_frame(&event.payload) else {
+                        tracing::warn!("dropped an announcement event of an unknown type");
+                        continue;
+                    };
+                    if tx.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(event) if event.channel == PG_POLL_COUNTS && signed_in => {
+                    if let Some((poll_id, frame)) = poll_counts_frame(&event.payload) {
+                        pending.insert(poll_id, frame);
+                    }
+                }
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let notice = json!({"type": "error", "code": "EVENTS_DROPPED", "channel": "announcements", "skipped": skipped,
+                        "message": "this connection fell behind and missed events; reload announcements and polls over REST"});
+                    if tx.send(notice).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            _ = tick.tick() => {
+                for (_, frame) in pending.drain() {
+                    if tx.send(frame).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn run_ticker(nats: async_nats::Client, pool: sqlx::PgPool, ticker: String, tx: mpsc::Sender<Value>) {
     let subject = if ticker == "*" { "md.trade.*".to_owned() } else { format!("md.trade.{ticker}") };
     let Ok(mut trades) = nats.subscribe(subject).await else { return };
@@ -436,11 +509,11 @@ pub(crate) async fn handle(
     let requested = command.ticker.as_deref().map(str::trim).filter(|value| !value.is_empty());
     let ticker = match (channel, requested) {
         (_, Some(value)) => value.to_owned(),
-        ("orders" | "lifecycle" | "ticker" | "exchange" | "notifications", None) => "*".to_owned(),
+        ("orders" | "lifecycle" | "ticker" | "exchange" | "notifications" | "announcements", None) => "*".to_owned(),
         _ => return error_message("TICKER_REQUIRED", "ticker is required for this channel"),
     };
     // The exchange channel is exchange-wide; a ticker makes no sense on it.
-    let ticker = if matches!(channel, "exchange" | "notifications") { "*".to_owned() } else { ticker };
+    let ticker = if matches!(channel, "exchange" | "notifications" | "announcements") { "*".to_owned() } else { ticker };
     if channel == "candles" && ticker == "*" {
         return error_message("TICKER_REQUIRED", "candles need one ticker");
     }
@@ -481,6 +554,7 @@ pub(crate) async fn handle(
         "orders" => tokio::spawn(forward_pg_events(state.pg_events.subscribe(), PG_ORDER_EVENTS, "orders", ticker.clone(), user_id.clone(), tx.clone())),
         "lifecycle" => tokio::spawn(forward_pg_events(state.pg_events.subscribe(), PG_MARKET_LIFECYCLE, "lifecycle", ticker.clone(), None, tx.clone())),
         "notifications" => tokio::spawn(forward_pg_events(state.pg_events.subscribe(), PG_NOTIFICATIONS, "notifications", "*".to_owned(), user_id.clone(), tx.clone())),
+        "announcements" => tokio::spawn(run_announcements(state.pg_events.subscribe(), user_id.is_some(), tx.clone())),
         "exchange" => {
             // Subscribe first, then send the mode in force, so no change can slip between.
             let events = state.pg_events.subscribe();
@@ -630,5 +704,49 @@ mod tests {
         assert_eq!(frame["data"]["order_id"], "ord_1");
         assert!(frame.get("user_id").is_none());
         assert!(is_extended_channel("notifications"));
+    }
+
+    #[test]
+    fn announcement_frames_pass_known_types_only() {
+        let frame = announcement_frame(&json!({"type": "announcement", "announcement_id": 7, "title": "Hi"})).unwrap();
+        assert_eq!(frame["announcement_id"], 7);
+        assert!(announcement_frame(&json!({"type": "poll_closed", "poll_id": 3})).is_some());
+        assert!(announcement_frame(&json!({"type": "order_update"})).is_none());
+        assert!(announcement_frame(&json!({"poll_id": 3})).is_none());
+        assert!(is_extended_channel("announcements"));
+    }
+
+    #[test]
+    fn poll_counts_carry_a_total() {
+        let (id, frame) = poll_counts_frame(&json!({"poll_id": 4, "interested": 12, "not_interested": 3})).unwrap();
+        assert_eq!(id, 4);
+        assert_eq!(frame, json!({"type": "poll_counts", "poll_id": 4, "interested": 12, "not_interested": 3, "total": 15}));
+        assert!(poll_counts_frame(&json!({"poll_id": 4})).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn counts_reach_signed_in_subscribers_batched_and_never_logged_out_ones() {
+        let (events, _) = broadcast::channel(64);
+        let (signed_tx, mut signed_rx) = mpsc::channel(64);
+        let (anon_tx, mut anon_rx) = mpsc::channel(64);
+        tokio::spawn(run_announcements(events.subscribe(), true, signed_tx));
+        tokio::spawn(run_announcements(events.subscribe(), false, anon_tx));
+        tokio::task::yield_now().await;
+        // The interval's first tick fires at once; let it pass before sending anything.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        for n in 1..=5 {
+            events.send(PgEvent { channel: PG_POLL_COUNTS.into(), payload: json!({"poll_id": 9, "interested": n, "not_interested": 0}) }).unwrap();
+        }
+        events.send(PgEvent { channel: PG_ANNOUNCEMENTS.into(), payload: json!({"type": "announcement", "announcement_id": 1}) }).unwrap();
+        tokio::task::yield_now().await;
+        // Announcements go out straight away to both.
+        assert_eq!(signed_rx.recv().await.unwrap()["type"], "announcement");
+        assert_eq!(anon_rx.recv().await.unwrap()["type"], "announcement");
+        // Five votes become one message with the latest count after the window.
+        tokio::time::sleep(POLL_COUNTS_EVERY + Duration::from_millis(5)).await;
+        let counts = signed_rx.recv().await.unwrap();
+        assert_eq!((counts["type"].as_str(), counts["interested"].as_i64()), (Some("poll_counts"), Some(5)));
+        assert!(signed_rx.try_recv().is_err(), "one message per poll per window");
+        assert!(anon_rx.try_recv().is_err(), "logged-out subscribers never get counts");
     }
 }

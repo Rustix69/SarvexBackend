@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './AdminApp.css'
+import Comms from './AdminComms.jsx'
 import { buildBody, deriveListing, fromLastEvent, scaled, sortStrikes, strikeLadder, suggestSeriesCode } from './listing.js'
 
 // Operator console at /admin. Talks to admin-svc (/admin/v1/*), never to the trader API.
@@ -1366,7 +1367,7 @@ function SearchResults({ token, q, onSignOut }) {
   )
 }
 
-const PAGES = [['overview', 'Overview'], ['analytics', 'Analytics'], ['contracts', 'Contracts'], ['create', 'Create contracts'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['audit', 'Audit log'], ['health', 'System health']]
+const PAGES = [['overview', 'Overview'], ['analytics', 'Analytics'], ['contracts', 'Contracts'], ['create', 'Create contracts'], ['comms', 'Comms'], ['orders', 'Orders and trades'], ['users', 'Users'], ['ledger', 'Ledger'], ['settlements', 'Settlements'], ['audit', 'Audit log'], ['health', 'System health']]
 
 
 function Feed({ token, onSignOut }) {
@@ -1451,6 +1452,7 @@ function Dashboard({ token, operator, onSignOut }) {
       {page === 'contracts' && <Contracts token={token} onSignOut={onSignOut} />}
       {page === 'users' && <Users token={token} onSignOut={onSignOut} />}
       {page === 'create' && <CreateContracts token={token} operator={operator} onSignOut={onSignOut} />}
+      {page === 'comms' && <Comms token={token} operator={operator} onSignOut={onSignOut} api={api} base={ADMIN_API} />}
       {page === 'audit' && <Audit token={token} onSignOut={onSignOut} />}
       {page === 'health' && <Health token={token} onSignOut={onSignOut} />}
       {page === 'overview' && error && <p className="adm-error" role="alert">{error}</p>}

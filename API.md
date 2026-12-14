@@ -1384,6 +1384,45 @@ order updates (the `orders` channel carries every fill and status change).
   and is still in the REST list.
 - Read notifications are kept 30 days, everything 180.
 
+### Announcements and contract votes
+
+Platform-wide messages (the Updates and New listings tabs of the bell) and votes on contracts other
+traders asked for (the Vote tab). Reading needs no sign-in; signed-in readers also get read flags,
+unread counts, their own vote and the vote results. Logged-out readers never see vote counts.
+
+Account notifications for requests and votes (in the list above): `REQUEST_UNDER_REVIEW`,
+`REQUEST_IN_VOTE`, `REQUEST_LISTED`, `REQUEST_DECLINED` to the trader who asked, and `POLL_LISTED`
+("a contract you voted for is live") to everyone who voted Interested.
+
+- `GET /v1/announcements?category=UPDATE|LISTING|VOTE&limit=50&before=<id>`, newest first:
+  `{count, announcements:[{announcement_id, category, severity, title, body, link_kind, link_ref, meta,
+  published_at, edited, read}], unread:{updates, listings, votes} | null, next_before}`.
+  `severity` is `INFO` or `IMPORTANT`; `link_kind` is `MARKET`, `EVENT`, `SERIES`, `REQUESTS` or `URL`.
+  `read` is always `false` and `unread` is `null` when logged out.
+- `POST /v1/announcements/read` (`account:read`) with `{"ids":[…]}` (up to 200), `{"all":true}` or
+  `{"all":true,"category":"LISTING"}` → `{marked, unread}`. Idempotent; no `Idempotency-Key`.
+- `GET /v1/polls?status=open|closed` (open: closing soonest first; closed: the last 30 days) →
+  `{count, polls:[poll]}`; `GET /v1/polls/{poll_id}` → `{poll}`. A poll is
+  `{poll_id, question, details, kind, category, status, opens_at, closes_at, outcome, listed_ticker,
+  my_vote:{choice, size_bucket} | null, results:{interested, not_interested, total,
+  sizes:{LT_100, 100_1K, 1K_10K, GT_10K}} | null}`. `results` is filled for every signed-in reader,
+  voted or not, and is `null` when logged out.
+- `POST /v1/polls/{poll_id}/vote` (`account:read`) with `{"choice":"INTERESTED"|"NOT_INTERESTED",
+  "size_bucket":"LT_100"|"100_1K"|"1K_10K"|"GT_10K"}` → `{poll}`. The size is optional and only goes with
+  `INTERESTED`. Voting again replaces your vote; sending the same choice without a size keeps the size
+  you gave. `DELETE /v1/polls/{poll_id}/vote` takes your vote back → `{poll}`.
+- Errors: `404 NOT_FOUND` (no such poll), `409 POLL_CLOSED` (after `closes_at`), `400 INVALID_ARGUMENT`,
+  `429 RATE_LIMITED` (30 votes or 60 read-marks a minute per account).
+- `GET /v1/announcements/{announcement_id}` → `{announcement}`: one published item (404 otherwise).
+- **Languages.** Every read above, and the vote calls, take `?lang=` (a two-letter code; `hi-IN` reads
+  as `hi`). Items come back in that language where an approved translation exists, otherwise in English;
+  each item says which in its `lang` field. Live messages are always in English: fetch the item again
+  with `lang` to show it in another language.
+- `REQUEST_MERGED` (account notification): your request was combined with the same request from other
+  traders; it follows that request from then on.
+- WebSocket channel `announcements` (see below) carries new items and poll changes live.
+
+
 ## WebSocket API
 
 The WebSocket endpoint is:
@@ -1455,6 +1494,7 @@ Channels for `subscribe` / `unsubscribe`:
 | `candles` | no | required, plus `interval` (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`; default `1m`) | `candle` after every trade; the finished candle is re-sent with `closed: true` when a new bucket starts |
 | `lifecycle` | no | optional (`*` = all) | `market_lifecycle` when a contract changes state (`OPEN` → `CLOSED` → `SETTLED`…) |
 | `notifications` | yes | none | `notification` for each account notification as it happens (see Notifications) |
+| `announcements` | no | none | `announcement` (published or edited), `announcement_withdrawn`, `poll_opened`, `poll_closed` to everyone; `poll_counts` `{poll_id, interested, not_interested, total}` only after `auth`, at most once every 10 s per poll (see Announcements and contract votes) |
 | `exchange` | no | none | `exchange_status` at once with the mode in force, then on every change: `{type, mode, configured_mode, trading_active, in_maintenance, message, maintenance_starts_at, maintenance_ends_at, ts}` |
 
 ```json

@@ -209,6 +209,13 @@ pub struct BuildRequest {
     /// Required to commit a batch that still has warnings.
     #[serde(default)]
     pub accept_warnings: bool,
+    /// Post a New listings item for each event in the batch (ticked by default in the form).
+    #[serde(default = "announce_by_default")]
+    pub announce: bool,
+}
+
+fn announce_by_default() -> bool {
+    true
 }
 
 // ---------------------------------------------------------------- findings
@@ -1082,6 +1089,26 @@ pub async fn build(
         tx.rollback().await?;
         return Ok(result);
     }
+    let announced = if req.announce {
+        let listed: Vec<crate::comms::ListedContract> = to_create
+            .iter()
+            .map(|(d, _)| crate::comms::ListedContract {
+                ticker: d.ticker.clone(),
+                event_ticker: d.event_ticker.clone(),
+                series_ticker: d.series_ticker.clone(),
+                future: d.kind == Kind::Scalar,
+                tradable: d.state != InitialState::Draft,
+                open_at: match d.state {
+                    InitialState::Open => None,
+                    _ => d.open_at,
+                },
+                close_at: d.close_at,
+            })
+            .collect();
+        crate::comms::announce_listing(&mut tx, &listed, now).await?
+    } else {
+        Vec::new()
+    };
     sqlx::query("INSERT INTO admin.listing_runs (source, operator_username, created, skipped, errors, detail) VALUES ($1, $2, $3, $4, '[]', $5)")
         .bind(source.label()).bind(&operator.username).bind(&result.created)
         .bind(Value::Array(result.skipped.clone()))
@@ -1097,6 +1124,7 @@ pub async fn build(
             "source": source.label(), "count": result.created.len(), "skipped": result.skipped,
             "warnings": result.reports.iter().flat_map(|r| r.findings.iter().filter(|f| f.severity == "warning").map(|f| json!({"ticker": r.ticker, "code": f.code}))).collect::<Vec<_>>(),
             "event": draft_event.map(|e| e.event_ticker.clone()), "series": draft_series.map(|s| s.series_ticker.clone()),
+            "announced": announced,
         }),
     )
     .await?;

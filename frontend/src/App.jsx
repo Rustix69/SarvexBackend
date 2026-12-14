@@ -45,6 +45,8 @@ import LearnPage from './LearnPage'
 import { outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
 import './App.css'
 import { track } from './lib/telemetry'
+import { NotificationBanner, NotificationBell, NotificationToasts } from './NotificationCenter'
+import { useNotificationCenter } from './useNotificationCenter'
 
 registerStyles('sarvexKlineTheme', {
   grid: {
@@ -321,6 +323,7 @@ function App() {
     },
     [token],
   )
+  const notificationCenter = useNotificationCenter({ api, token, wsBase: WS_BASE })
 
   const authenticate = useCallback(
     async ({ mode, userId, email, name, password, credential }) => {
@@ -912,6 +915,20 @@ function App() {
   }
   const selectedFills = selectedMarket ? fills.filter((fill) => fill.ticker === selectedMarket.ticker) : []
 
+  // Where a notification link goes: a contract, the first contract of an event or series, the Requests page or a web page.
+  const openNotificationLink = (link) => {
+    if (!link?.ref && link?.kind !== 'REQUESTS') return
+    const all = [...markets, ...futures]
+    if (link.kind === 'MARKET') handleMarketSelect(link.ref)
+    else if (link.kind === 'EVENT' || link.kind === 'SERIES') {
+      const field = link.kind === 'EVENT' ? 'event_ticker' : 'series_ticker'
+      const match = all.find((m) => m[field] === link.ref) || all.find((m) => String(m.ticker || '').includes(`-${link.ref}`) || String(m.ticker || '').includes(`${link.ref}-`))
+      if (match) handleMarketSelect(match.ticker)
+      else handleMarketsNav()
+    } else if (link.kind === 'REQUEST' || link.kind === 'REQUESTS') handleViewNav('requests')
+    else if (link.kind === 'URL' && /^https?:\/\//.test(link.ref)) window.open(link.ref, '_blank', 'noopener,noreferrer')
+  }
+
   return (
     <div className="sarvex-shell">
       <TopNav
@@ -936,7 +953,11 @@ function App() {
         }}
         onNavigateView={handleViewNav}
         activeView={activeView}
+        notifications={notificationCenter}
+        onOpenNotificationLink={openNotificationLink}
       />
+      <NotificationBanner center={notificationCenter} onOpenLink={openNotificationLink} />
+      <NotificationToasts center={notificationCenter} onOpenLink={openNotificationLink} />
 
       {error && <div className="notice error">{error}</div>}
 
@@ -1005,7 +1026,7 @@ function App() {
           onSelectMarket={handleMarketSelect}
         />
       ) : activeView === 'requests' ? (
-        <RequestsPage api={api} authed={authed} onLogin={openAuth} onSelect={handleMarketSelect} onBack={() => handleViewNav('markets')} />
+        <RequestsPage api={api} authed={authed} onLogin={openAuth} onSelect={handleMarketSelect} onBack={() => handleViewNav('markets')} onOpenVotes={() => notificationCenter.openPanel('votes')} />
       ) : activeView === 'margin' ? (
         <MarginPage margin={margin} authed={authed} />
       ) : activeView === 'health' ? (
@@ -1113,7 +1134,7 @@ function DocsMenu({ activeView, onNavigateView }) {
   )
 }
 
-function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMarkets, onTerminal, onNavigateView, activeView, searchQuery, onSearchChange, searchMarkets, onSelectMarket }) {
+function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMarkets, onTerminal, onNavigateView, activeView, searchQuery, onSearchChange, searchMarkets, onSelectMarket, notifications, onOpenNotificationLink }) {
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const searchResults = normalizedQuery
     ? searchMarkets.filter((market) => marketMatchesSearch(market, normalizedQuery)).slice(0, 6)
@@ -1156,6 +1177,7 @@ function TopNav({ selectedUser, token, busy, onLogin, onLogout, onProfile, onMar
         </nav>
       </div>
       <div className="user-cluster">
+        <NotificationBell center={notifications} onOpenLink={onOpenNotificationLink} onLogin={onLogin} onOpenRequests={() => onNavigateView('requests')} />
         {token ? (
           <>
             <button className="account-icon" type="button" title={`${selectedUser.label} profile`} aria-label="Open profile" onClick={onProfile}><UserRound size={17} /></button>
@@ -1605,7 +1627,7 @@ function DepartureBoard({ markets, fills, marketPrices, onSelect }) {
 
 
 const REQUEST_CATEGORIES = [['Economics', 'Econ'], ['Finance', 'Finance'], ['Crypto', 'Crypto'], ['Commodities', 'Commod'], ['Climate', 'Climate'], ['Geopolitics / Shipping', 'Geo']]
-const REQUEST_STATUS = { REQUESTED: 'Requested', UNDER_REVIEW: 'Under review', LISTED: 'Listed', DECLINED: 'Declined' }
+const REQUEST_STATUS = { REQUESTED: 'Requested', UNDER_REVIEW: 'Under review', IN_VOTE: 'In a vote', LISTED: 'Listed', DECLINED: 'Declined' }
 
 function RequestForm({ api, authed, onLogin, onCreated }) {
   const [question, setQuestion] = useState('')
@@ -1705,7 +1727,7 @@ function requestDate(value) {
   return new Date(value).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
 
-function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
+function RequestsPage({ api, authed, onLogin, onSelect, onBack, onOpenVotes }) {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
   const [status, setStatus] = useState('ALL')
@@ -1725,7 +1747,7 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
   useEffect(() => { setPage(0) }, [status, kind, category, sort])
 
   const count = (predicate) => rows.filter(predicate).length
-  const open = (row) => row.status === 'REQUESTED' || row.status === 'UNDER_REVIEW'
+  const open = (row) => row.status === 'REQUESTED' || row.status === 'UNDER_REVIEW' || row.status === 'IN_VOTE'
   const filtered = rows
     .filter((row) => (status === 'ALL' ? true : status === 'OPEN' ? open(row) : row.status === status))
     .filter((row) => !kind || row.kind === kind)
@@ -1743,14 +1765,14 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
       <header className="rq-head">
         <button type="button" className="rq-back" onClick={onBack}>← Discover</button>
         <h1>Your market requests</h1>
-        <small>{rows.length} requests · {count(open)} open · {count((row) => row.status === 'UNDER_REVIEW')} under review · {count((row) => row.status === 'LISTED')} listed</small>
+        <small>{rows.length} requests · {count(open)} open · {count((row) => row.status === 'UNDER_REVIEW')} under review · {count((row) => row.status === 'IN_VOTE')} in a vote · {count((row) => row.status === 'LISTED')} listed</small>
       </header>
       <div className="rq-layout">
         <aside className="rq-side">
           <h4>Status</h4>
           <FilterBtn active={status === 'ALL'} onClick={() => setStatus('ALL')} n={rows.length}>All requests</FilterBtn>
           <FilterBtn active={status === 'OPEN'} onClick={() => setStatus('OPEN')} n={count(open)}>Open</FilterBtn>
-          {['REQUESTED', 'UNDER_REVIEW', 'LISTED', 'DECLINED'].map((value) => (
+          {['REQUESTED', 'UNDER_REVIEW', 'IN_VOTE', 'LISTED', 'DECLINED'].map((value) => (
             <FilterBtn key={value} active={status === value} onClick={() => setStatus(value)} n={count((row) => row.status === value)}>{REQUEST_STATUS[value]}</FilterBtn>
           ))}
           <h4>Type</h4>
@@ -1787,6 +1809,7 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack }) {
                 <span className={`req-status ${row.status.toLowerCase()}`}><i />{REQUEST_STATUS[row.status] || row.status}</span>
                 <span className="rq-action">
                   {row.status === 'LISTED' && row.listed_ticker ? <button type="button" onClick={() => onSelect(row.listed_ticker)}>Trade →</button> : null}
+                  {row.status === 'IN_VOTE' && onOpenVotes ? <button type="button" onClick={onOpenVotes}>See the vote →</button> : null}
                 </span>
               </div>
             ))}

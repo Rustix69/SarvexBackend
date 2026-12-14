@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 aes-gcm.workspace = true
+futures-util.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
