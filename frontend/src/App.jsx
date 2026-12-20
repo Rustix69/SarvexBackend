@@ -41,6 +41,7 @@ import { BINARY_CSS } from './vendor/binary-cards/binary-core'
 import { CARD_CSS } from './vendor/futures-cards/cards-core'
 import TradingApiPage from './TradingApiPage'
 import CliPage from './CliPage'
+import McpPage from './McpPage'
 import LearnPage from './LearnPage'
 import { outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
 import './App.css'
@@ -122,6 +123,7 @@ function viewFromPath(pathname) {
   if (pathname === '/trading-api') return 'trading-api'
   if (pathname === '/websocket-playground') return 'websocket-playground'
   if (pathname === '/cli') return 'cli'
+  if (pathname === '/mcp') return 'mcp'
   if (pathname === '/requests') return 'requests'
   if (pathname === '/learn' || pathname.startsWith('/learn/')) return 'learn'
   return 'markets' // /discover and anything unknown
@@ -136,6 +138,7 @@ function pathForView(view) {
   if (view === 'trading-api') return '/trading-api'
   if (view === 'websocket-playground') return '/websocket-playground'
   if (view === 'cli') return '/cli'
+  if (view === 'mcp') return '/mcp'
   if (view === 'trade') return '/terminal'
   if (view === 'requests') return '/requests'
   if (view === 'learn') return '/learn'
@@ -526,7 +529,7 @@ function App() {
   // Product analytics (see lib/telemetry.js): which screen and which market people look at.
   useEffect(() => {
     track('page_view', { view: activeView })
-    if (activeView === 'trading-api' || activeView === 'cli' || activeView === 'websocket-playground') track('api_docs_view', { view: activeView })
+    if (activeView === 'trading-api' || activeView === 'cli' || activeView === 'mcp' || activeView === 'websocket-playground') track('api_docs_view', { view: activeView })
   }, [activeView])
   useEffect(() => {
     if (activeView === 'trade' && selectedTicker) track('market_view', { ticker: selectedTicker })
@@ -967,6 +970,8 @@ function App() {
         <TradingApiPage key="trading-api" baseUrl={API_BASE} token={token} />
       ) : activeView === 'cli' ? (
         <CliPage key="cli" />
+      ) : activeView === 'mcp' ? (
+        <McpPage key="mcp" />
       ) : activeView === 'learn' ? (
         <LearnPage onStartTrading={handleMarketsNav} />
       ) : activeView === 'websocket-playground' ? (
@@ -1064,6 +1069,7 @@ const DOCS_ITEMS = [
   ['trading-api', 'Trading API', 'REST reference and live request tester'],
   ['websocket-playground', 'WebSocket Playground', 'Stream live books and fills'],
   ['cli', 'CLI', 'Trade from your terminal or connect an AI agent'],
+  ['mcp', 'MCP', 'Connect Claude, ChatGPT and other AI tools'],
 ]
 
 function DocsMenu({ activeView, onNavigateView }) {

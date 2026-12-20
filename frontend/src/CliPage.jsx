@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Check, Copy, ExternalLink, TerminalSquare } from 'lucide-react'
+import { ExternalLink, TerminalSquare } from 'lucide-react'
+import { CopyBlock, Tabs } from './docsBits'
 
 const REPO = 'https://github.com/Quantinsider/SarvaexCLI'
 const RAW = 'https://raw.githubusercontent.com/Quantinsider/SarvaexCLI/main'
@@ -156,47 +157,6 @@ const TOOLS = [
   'mark_notifications_read', 'list_my_rfqs',
 ]
 
-function CopyBlock({ code, label }) {
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    } catch {
-      setCopied(false)
-    }
-  }
-  return (
-    <div className="cli-code">
-      <pre>{code}</pre>
-      <button type="button" onClick={copy} aria-label={label || 'Copy'}>
-        {copied ? <Check size={13} /> : <Copy size={13} />}
-        <span>{copied ? 'Copied' : 'Copy'}</span>
-      </button>
-    </div>
-  )
-}
-
-function Tabs({ items, value, onChange, label }) {
-  return (
-    <div className="cli-tabs" role="tablist" aria-label={label}>
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          role="tab"
-          aria-selected={value === item.id}
-          className={value === item.id ? 'active' : ''}
-          onClick={() => onChange(item.id)}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 export default function CliPage() {
   const [install, setInstall] = useState('unix')
   const [agent, setAgent] = useState('claude-code')
@@ -270,8 +230,8 @@ export default function CliPage() {
         <p className="cli-note">Replace <code>svx_live_REPLACE_ME</code> with your own key. Treat it like a password and never share it.</p>
 
         <div className="cli-callout">
-          <strong>Claude.ai and ChatGPT on the web: coming soon.</strong>
-          <span>They need a hosted connector, which is not available yet. Use one of the options above in the meantime.</span>
+          <strong>Claude.ai and ChatGPT on the web: now available.</strong>
+          <span>Add the hosted connector at mcp.sarvaex.com with no install and no API key. See the <a href="/mcp">MCP page</a> for the steps.</span>
         </div>
 
         <h3 className="cli-sub">Things to ask your agent</h3>
