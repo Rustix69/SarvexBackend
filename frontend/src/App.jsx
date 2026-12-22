@@ -9,7 +9,9 @@ import {
   CheckCircle2,
   CircleDollarSign,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  List as ListIcon,
   Clock3,
   Copy,
   Gift,
@@ -2189,6 +2191,57 @@ function FutureCard({ market, fills, marketPrices, onClick }) {
   )
 }
 
+const WATCHLIST_OPEN_KEY = 'sarvaex.terminal.markets_open'
+
+// Whether the Markets list is showing beside the terminal. Closed by default so
+// the chart, book and ticket get the width; remembered between visits, and the
+// M key toggles it (ignored while typing in a field).
+function useWatchlistOpen() {
+  const [open, setOpen] = useState(() => {
+    try { return localStorage.getItem(WATCHLIST_OPEN_KEY) === '1' } catch { return false }
+  })
+  const toggle = useCallback(() => {
+    setOpen((value) => {
+      const next = !value
+      try { localStorage.setItem(WATCHLIST_OPEN_KEY, next ? '1' : '0') } catch { /* private mode */ }
+      return next
+    })
+  }, [])
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== 'm' && event.key !== 'M') return
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const el = event.target
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return
+      event.preventDefault()
+      toggle()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [toggle])
+  return [open, toggle]
+}
+
+function TerminalToolbar({ open, onToggle, markets, selectedTicker, onSelect }) {
+  const index = markets.findIndex((item) => item.ticker === selectedTicker)
+  const step = (delta) => {
+    if (!markets.length) return
+    const from = index < 0 ? 0 : index
+    onSelect(markets[(from + delta + markets.length) % markets.length].ticker)
+  }
+  return (
+    <div className="terminal-toolbar">
+      <button type="button" className={open ? 'markets-toggle active' : 'markets-toggle'} aria-haspopup="true" aria-expanded={open} aria-keyshortcuts="M" onClick={onToggle}>
+        <ListIcon size={14} />Markets<kbd aria-hidden="true">M</kbd>
+      </button>
+      {index >= 0 && <span className="markets-count">{index + 1} of {markets.length}</span>}
+      <span className="terminal-toolbar-gap" />
+      <button type="button" className="markets-step" aria-label="Previous market" onClick={() => step(-1)}><ChevronLeft size={15} /></button>
+      <button type="button" className="markets-step" aria-label="Next market" onClick={() => step(1)}><ChevronRight size={15} /></button>
+    </div>
+  )
+}
+
 function TerminalWatchlist({ markets, selectedTicker, onSelect, fills = [], pinnedTickers = [] }) {
   const pinned = new Set(pinnedTickers)
   const orderedMarkets = [...markets].sort((a, b) => Number(pinned.has(b.ticker)) - Number(pinned.has(a.ticker)))
@@ -2569,6 +2622,7 @@ function SideTabBody({ id, fills, market, account }) {
 }
 
 function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin, account }) {
+  const [watchlistOpen, toggleWatchlist] = useWatchlistOpen()
   const bestBid = Number(orderbook?.bids?.[0]?.price_ticks || orderbook?.bids?.[0]?.priceTicks || 0)
   const bestAsk = Number(orderbook?.asks?.[0]?.price_ticks || orderbook?.asks?.[0]?.priceTicks || 0)
   const last = Number(fills?.[fills.length - 1]?.price_ticks || fills?.[fills.length - 1]?.priceTicks || bestAsk || bestBid || 50)
@@ -2596,9 +2650,10 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
   }
 
   return (
-    <main className="detail-page terminal-page">
-      <TerminalWatchlist markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} pinnedTickers={pinnedTickers} />
+    <main className={watchlistOpen ? 'detail-page terminal-page' : 'detail-page terminal-page watch-closed'}>
+      {watchlistOpen && <TerminalWatchlist markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} pinnedTickers={pinnedTickers} />}
       <section className="market-main">
+        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} />
         <button className="back-btn" type="button" onClick={onBack}><ArrowLeft size={16} /> All markets</button>
         <div className="detail-heading">
           <ContractLogo market={market} className="market-avatar xl" />
@@ -2666,6 +2721,7 @@ function chartFillSide(fill) {
 }
 
 function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin, account }) {
+  const [watchlistOpen, toggleWatchlist] = useWatchlistOpen()
   const [chartPeriod, setChartPeriod] = useState('1h')
   const bestBid = Number(orderbook?.bids?.[0]?.price_ticks || orderbook?.bids?.[0]?.priceTicks || 0)
   const bestAsk = Number(orderbook?.asks?.[0]?.price_ticks || orderbook?.asks?.[0]?.priceTicks || 0)
@@ -2673,9 +2729,10 @@ function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, 
   const multiplier = Number(market.multiplier_micro_per_display_unit ?? market.multiplierMicroPerDisplayUnit ?? market.multiplier_micro_usdc ?? market.multiplierMicroUsdc ?? 0)
 
   return (
-    <main className="detail-page terminal-page">
-      <TerminalWatchlist markets={watchlist} fills={watchlistFills} selectedTicker={market.ticker} onSelect={onSelect} pinnedTickers={pinnedTickers} />
+    <main className={watchlistOpen ? 'detail-page terminal-page' : 'detail-page terminal-page watch-closed'}>
+      {watchlistOpen && <TerminalWatchlist markets={watchlist} fills={watchlistFills} selectedTicker={market.ticker} onSelect={onSelect} pinnedTickers={pinnedTickers} />}
       <section className="market-main">
+        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} />
         <button className="back-btn" type="button" onClick={onBack}><ArrowLeft size={16} /> All futures</button>
         <div className="detail-heading">
           <ContractLogo market={market} className="market-avatar xl" />
