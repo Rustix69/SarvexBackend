@@ -3131,3 +3131,63 @@ button.side-line:hover span { color: #fff; }
   .info-strip { grid-template-columns: 1fr 1fr; }
   .info-strip > div { border-bottom: 1px solid #292a30; }
 }
+
+/* ===== Portfolio, redesign v4: stacked Cash, Margin, Positions and Orders panels ===== */
+.portfolio-account-strip { grid-template-columns: 116px repeat(5, minmax(0, 1fr)) 72px; }
+.cash-panel, .margin-panel, .portfolio-panel.pf-positions, .portfolio-panel.pf-orders { margin-top: 12px; border: 1px solid #292a30; background: #17171a; padding: 16px 18px; }
+.cash-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.cash-grid > div { display: grid; gap: 7px; padding: 12px 14px; border: 1px solid #292a30; background: #131316; min-width: 0; }
+.cash-grid > div.primary { border-color: #3a3b43; background: #1b1b20; }
+.cash-grid span { color: #77767e; font: 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.cash-grid strong { color: #f1eff5; font: 500 18px var(--mono); font-variant-numeric: tabular-nums; }
+.cash-note { margin: 14px 0 0; color: #9a98a3; font: 11px/1.5 var(--mono); }
+.cash-note b { color: #f1eff5; font-weight: 600; }
+.pf-filters { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin: 14px 0 6px; }
+.pf-filters-gap { flex: 1; }
+.pf-count { color: #77767e; font: 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.filter-chips { display: flex; align-items: center; gap: 10px; }
+.filter-chips > span, .pf-sort > span { color: #77767e; font: 10px var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+.filter-chips > div { display: inline-flex; border: 1px solid #292a30; }
+.filter-chips button { height: 28px; padding: 0 12px; border: 0; background: transparent; color: #a9a7b2; font: 12px var(--mono); cursor: pointer; }
+.filter-chips button + button { border-left: 1px solid #292a30; }
+.filter-chips button.active { background: #e8e6ef; color: #111113; font-weight: 600; }
+.pf-sort { display: inline-flex; align-items: center; gap: 10px; }
+.pf-sort select { height: 28px; padding: 0 10px; border: 1px solid #292a30; background: #131316; color: #e8e6ef; font: 600 12px var(--mono); }
+.pf-table { margin-top: 4px; }
+.pf-row { display: grid; align-items: center; gap: 8px; padding: 12px 0; border-bottom: 1px solid #25252a; font: 12px var(--mono); font-variant-numeric: tabular-nums; color: #e8e6ef; }
+.pf-row > span { min-width: 0; }
+.pf-row.header { padding: 10px 0; color: #77767e; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; border-bottom: 1px solid #292a30; align-items: end; }
+.pf-row .dim { color: #8f8e96; }
+.pf-pos-row { grid-template-columns: minmax(0, 2.6fr) 74px 68px 72px 70px 84px 76px 92px 92px 76px 84px; }
+.pf-pos-row > span:not(.pf-market):not(:first-child) { text-align: right; }
+.pf-pos-row > span:nth-child(2) { text-align: left; }
+.pf-ord-row { grid-template-columns: minmax(0, 2.6fr) 110px 86px 76px 72px 104px 128px 76px 76px; }
+.pf-ord-row > span:nth-child(n+3):nth-child(-n+6), .pf-ord-row > span:nth-child(7) { text-align: right; }
+.pf-ord-row > span:nth-child(8) { text-align: right; }
+.pf-ord-row > span:last-child, .pf-pos-row > span:last-child { text-align: right; }
+.pf-market { display: grid; gap: 4px; }
+.pf-market button { padding: 0; border: 0; background: transparent; color: #f1eff5; font: 500 14px/1.3 "Merriweather", Georgia, serif; text-align: left; cursor: pointer; }
+.pf-market button:hover { text-decoration: underline; }
+.pf-market small { color: #6d6c75; font: 10px var(--mono); }
+.side-pill { display: inline-block; padding: 2px 9px; border: 1px solid #3a3b43; border-radius: 999px; font: 600 11px var(--mono); font-style: normal; }
+.side-pill.yes, .side-pill.long { color: #56c8bd; border-color: #1f766d; background: rgba(31,118,109,.18); }
+.side-pill.no, .side-pill.short { color: #d76599; border-color: #7e3b5b; background: rgba(126,59,91,.18); }
+.side-pill.closed { color: #a9a7b2; }
+.pf-note { margin: 14px 0 0; max-width: 620px; color: #6d6c75; font: 10px/1.6 var(--mono); }
+.pf-orders .cancel-order-btn { color: #d76599; border: 1px solid #7e3b5b; background: transparent; padding: 4px 10px; font: 600 11px var(--mono); cursor: pointer; }
+.settlements-list { display: grid; padding: 4px 14px 14px; }
+.settlement-item { display: grid; grid-template-columns: minmax(0, 1fr) 150px 120px; gap: 14px; align-items: center; padding: 12px 0; border: 0; border-bottom: 1px solid #25252a; background: transparent; color: #e8e6ef; text-align: left; cursor: pointer; }
+.settlement-item:hover { background: #1b1b20; }
+.settlement-item b { display: block; font: 500 13px/1.3 "Merriweather", Georgia, serif; }
+.settlement-item small { display: block; margin-top: 3px; color: #6d6c75; font: 10px var(--mono); }
+.settlement-item .when, .settlement-item .amt { font: 12px var(--mono); text-align: right; }
+@media (max-width: 1100px) {
+  .cash-grid { grid-template-columns: 1fr 1fr; }
+  .pf-pos-row, .pf-ord-row { grid-template-columns: 1fr 1fr; }
+  .pf-row.header { display: none; }
+  .pf-row > span { text-align: left !important; }
+  .pf-row > span[data-label]::before { content: attr(data-label) ": "; color: #6d6c75; font-size: 10px; }
+  .pf-row > span.pf-market { grid-column: 1 / -1; }
+  .pf-row > span.pf-market::before { content: none; }
+  .portfolio-account-strip { grid-template-columns: 1fr 1fr; }
+}

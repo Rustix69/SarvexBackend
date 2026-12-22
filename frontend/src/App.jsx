@@ -44,6 +44,7 @@ import { CARD_CSS } from './vendor/futures-cards/cards-core'
 import TradingApiPage from './TradingApiPage'
 import CliPage from './CliPage'
 import McpPage from './McpPage'
+import { binarySideValues, daysUntil, filterPositionRows, sortPositionRows, ordersFilter, POSITION_SORTS } from './portfolioMath'
 import LearnPage from './LearnPage'
 import { outcomeBook, outcomeQuotes, ticketOrder, ticketPreset } from './outcomeBook'
 import './App.css'
@@ -2248,7 +2249,7 @@ function MarketInfoStrip({ market }) {
   const [open, setOpen] = useState(false)
   const [now] = useState(() => Date.now())
   const future = isFutureMarket(market)
-  const closeSeconds = Number((market?.close_at || market?.closeAt)?.seconds || 0)
+  const closeSeconds = epochSeconds(market?.close_at || market?.closeAt)
   const days = closeSeconds ? Math.ceil((closeSeconds * 1000 - now) / 86400000) : null
   const resolution = formatDate(market?.expected_resolution_at || market?.expectedResolutionAt)
   const source = market?.settlement_source || market?.settlementSource || 'Not published'
@@ -3240,6 +3241,35 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
   const winningPositions = resolvedPositions.filter((position) => Number(position.realized_pnl_micro_usdc ?? position.realizedPnlMicroUsdc) > 0).length
   const winRate = resolvedPositions.length ? `${Math.round((winningPositions / resolvedPositions.length) * 100)}%` : '--'
 
+  const [now] = useState(() => Date.now())
+  // One row per position, seen from the trader's own side (a negative YES quantity is a No holder).
+  const positionRows = positions.map((position) => {
+    const market = marketByTicker[position.ticker]
+    const scalar = isFutureMarket(market)
+    const qty = positionQty(position)
+    const mark = marketPrices[position.ticker] || 0
+    const realized = Number(position.realized_pnl_micro_usdc ?? position.realizedPnlMicroUsdc ?? 0)
+    const closeSeconds = epochSeconds(market?.close_at || market?.closeAt)
+    const base = { position, market, scalar, qty, mark, realized, closeSeconds, days: daysUntil(closeSeconds, now), open: qty !== 0, kind: scalar ? 'future' : 'binary' }
+    if (!qty) return { ...base, valueMicro: 0, changeMicro: 0, paidMicro: 0, ifRightMicro: 0, ifWrongMicro: 0 }
+    if (scalar) {
+      const valueMicro = positionValueMicro(position, mark, market)
+      const changeMicro = livePnlMicro(position, mark, market)
+      const lower = Number(market?.lower_bound_ticks ?? market?.lowerBoundTicks ?? 0)
+      const upper = Number(market?.upper_bound_ticks ?? market?.upperBoundTicks ?? 0)
+      const paidMicro = Math.max(0, valueMicro - changeMicro)
+      return { ...base, valueMicro, changeMicro, paidMicro, ifRightMicro: Math.max(0, upper - lower) * Math.abs(qty) * futureTickValueMicro(market), ifWrongMicro: paidMicro }
+    }
+    return { ...base, ...binarySideValues({ qty, avgMicro: positionAvgMicro(position), markTicks: mark }) }
+  }).filter((row) => row.open || row.realized !== 0)
+  const openRows = positionRows.filter((row) => row.open)
+  const totals = {
+    value: openRows.reduce((sum, row) => sum + row.valueMicro, 0),
+    paid: openRows.reduce((sum, row) => sum + row.paidMicro, 0),
+    change: openRows.reduce((sum, row) => sum + row.changeMicro, 0),
+    ifRight: openRows.reduce((sum, row) => sum + row.ifRightMicro, 0),
+  }
+
   return (
     <main className="portfolio-page">
       <section className="portfolio-hero">
@@ -3253,9 +3283,10 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
       <section className="portfolio-account-strip">
         <div className="portfolio-account-name"><strong>{selectedUser.label}</strong><span>Account</span></div>
         <PortfolioAccountMetric label="Portfolio" value={authed ? formatUSDC(total) : '--'} />
-        <PortfolioAccountMetric label="Positions" value={authed ? formatUSDC(held) : '--'} />
-        <PortfolioAccountMetric label="Live PnL" value={authed ? formatSignedUSDC(livePnl) : '--'} tone={pnlClassName(livePnl)} />
-        <PortfolioAccountMetric label="Orders" value={orders.length} />
+        <PortfolioAccountMetric label="Value now" value={authed ? formatUSDC(totals.value) : '--'} />
+        <PortfolioAccountMetric label="Paid" value={authed ? formatUSDC(totals.paid) : '--'} />
+        <PortfolioAccountMetric label="Change since bought" value={authed ? formatSignedUSDC(totals.change) : '--'} tone={pnlClassName(totals.change)} />
+        <PortfolioAccountMetric label="If every one is right" value={authed ? formatUSDC(totals.ifRight) : '--'} />
         <div className="portfolio-account-tools"><button type="button" title="Refresh portfolio" onClick={onRefresh}><RefreshCw size={15} /></button><button type="button" title="Add demo funds" onClick={onDeposit} disabled={!authed || busy}><Gift size={15} /></button></div>
       </section>
 
@@ -3276,79 +3307,180 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
             
             <button className={workspaceView === 'calendar' ? 'active' : ''} type="button" onClick={() => setWorkspaceView('calendar')}>Calendar</button>
             <button className={workspaceView === 'chart' ? 'active' : ''} type="button" onClick={() => setWorkspaceView('chart')}>Chart</button>
+            <button className={workspaceView === 'settlements' ? 'active' : ''} type="button" onClick={() => setWorkspaceView('settlements')}>Upcoming settlements</button>
             <div className="workspace-tabs-spacer" />
             <button className={workspaceMetric === 'pnl' ? 'active' : ''} type="button" onClick={() => setWorkspaceMetric('pnl')}>PnL</button>
             <button className={workspaceMetric === 'volume' ? 'active' : ''} type="button" onClick={() => setWorkspaceMetric('volume')}>Volume</button>
           </div>
-          {workspaceView === 'calendar' ? <PortfolioCalendar history={history} /> : <PortfolioPerformanceChart history={history} orders={orders} metric={workspaceMetric} />}
+          {workspaceView === 'calendar' ? <PortfolioCalendar history={history} />
+            : workspaceView === 'settlements' ? <UpcomingSettlements rows={openRows} onSelectMarket={onSelectMarket} />
+            : <PortfolioPerformanceChart history={history} orders={orders} metric={workspaceMetric} />}
         </section>
+      </section>
+
+      <section className="cash-panel" aria-label="Cash">
+        <div className="panel-head"><h2>Cash</h2><span>Demo funds</span></div>
+        <div className="cash-grid">
+          <div><span>Funds</span><strong>{authed ? formatUSDC(total) : '--'}</strong></div>
+          <div><span>Paid for positions</span><strong>{authed ? formatUSDC(totals.paid) : '--'}</strong></div>
+          <div><span>Held by open orders</span><strong>{authed ? formatUSDC(held) : '--'}</strong></div>
+          <div className="primary"><span>Cash available</span><strong>{authed ? formatUSDC(cash) : '--'}</strong></div>
+        </div>
+        {authed && openRows.length > 0 && <p className="cash-note">If every position settles against you, you lose <b>{formatUSDC(totals.paid)}</b>, what they cost. If every one is right, you receive <b>{formatUSDC(totals.ifRight)}</b>.</p>}
       </section>
 
       <MarginPanel margin={margin} />
 
-      <section className="portfolio-grid-page portfolio-data-panels">
-        <div className="portfolio-panel">
-          <div className="panel-head"><h2>Positions</h2><span>{openPositions.length} total</span></div>
-          <div className="portfolio-table">
-            <div className="portfolio-row positions-header"><span>Ticker</span><span>Net Qty</span><span>Avg</span><span>Mark</span><span>Live PnL</span><span>Realized</span><span>Action</span></div>
-            {positions.length ? positions.map((position) => {
-              const market = marketByTicker[position.ticker]
-              const scalar = isFutureMarket(market)
-              const mark = marketPrices[position.ticker] || 0
-              const pnl = livePnlMicro(position, mark, market)
-              const qty = positionQty(position)
-              return (
-                <Fragment key={`${position.user_id || position.userId}-${position.ticker}`}>
-                <div className="portfolio-row positions-row">
-                  <span data-label="Ticker">
-                    <button className="portfolio-contract-link" type="button" onClick={() => onSelectMarket(position.ticker)}>
-                      {position.ticker}
-                    </button>
-                  </span>
-                  <span data-label="Net qty">{scalar ? futuresPositionLabel(qty) : qty}</span>
-                  <span data-label="Avg">{scalar ? formatFuturePrice(market, avgPriceTicks(position)) : formatUSDC(positionAvgMicro(position))}</span>
-                  <span data-label="Mark">{mark ? (scalar ? formatFuturePrice(market, mark) : `${mark}¢`) : '--'}</span>
-                  <span className={pnlClassName(pnl)} data-label="Live PnL">{formatSignedUSDC(pnl)}</span>
-                  <span data-label="Realized">{formatUSDC(position.realized_pnl_micro_usdc ?? position.realizedPnlMicroUsdc)}</span>
-                  <span data-label="Action">
-                    <button
-                      className="exit-position-btn"
-                      type="button"
-                      disabled={!authed || busy || !qty || exitingTickers.includes(position.ticker)}
-                      onClick={() => setExitTicker(exitTicker === position.ticker ? '' : position.ticker)}
-                    >
-                      {busy || exitingTickers.includes(position.ticker) ? <Loader2 className="spin" size={14} /> : <LogOut size={14} />} {exitingTickers.includes(position.ticker) ? 'Exiting' : 'Exit'}
-                    </button>
-                  </span>
-                </div>
-                {exitTicker === position.ticker ? (
-                  <ExitPriceForm
-                    key={position.ticker}
-                    position={position}
-                    market={market}
-                    mark={mark}
-                    busy={busy}
-                    onSubmit={async (ticks, count) => { if (await onExitPosition(position, ticks, count)) setExitTicker('') }}
-                    onCancel={() => setExitTicker('')}
-                  />
-                ) : null}
-                </Fragment>
-              )
-            }) : <div className="portfolio-empty">No positions yet.</div>}
-          </div>
-        </div>
-
-        <div className="portfolio-panel">
-          <div className="panel-head"><h2>Orders</h2><span>{orders.length} total</span></div>
-          <div className="portfolio-table">
-            <div className="portfolio-row orders-row header"><span>Ticker</span><span>Trade</span><span>Price</span><span>Qty</span><span>Filled</span><span>Status</span><span>Action</span></div>
-            {orders.length ? orders.map((order) => (
-              <PortfolioOrderRow key={order.order_id || order.orderId} order={order} market={marketByTicker[order.ticker]} busy={busy} authed={authed} onCancel={() => onCancelOrder(order)} />
-            )) : <div className="portfolio-empty">No open orders.</div>}
-          </div>
-        </div>
-      </section>
+      <PositionsPanel rows={positionRows} authed={authed} busy={busy} exitTicker={exitTicker} setExitTicker={setExitTicker} exitingTickers={exitingTickers} onExitPosition={onExitPosition} onSelectMarket={onSelectMarket} />
+      <OrdersPanel orders={orders} marketByTicker={marketByTicker} authed={authed} busy={busy} onCancelOrder={onCancelOrder} onSelectMarket={onSelectMarket} />
     </main>
+  )
+}
+
+const marketName = (market, fallback) => market?.question || market?.underlying || fallback
+
+function UpcomingSettlements({ rows, onSelectMarket }) {
+  const upcoming = [...rows].filter((row) => row.closeSeconds).sort((a, b) => a.closeSeconds - b.closeSeconds)
+  if (!upcoming.length) return <div className="portfolio-empty">No open positions with a settlement date.</div>
+  return (
+    <div className="settlements-list">
+      {upcoming.map((row) => (
+        <button type="button" className="settlement-item" key={row.position.ticker} onClick={() => onSelectMarket(row.position.ticker)}>
+          <span><b>{marketName(row.market, row.position.ticker)}</b><small>{row.position.ticker}</small></span>
+          <span className="when">{formatDate({ seconds: row.closeSeconds })}<small>{row.days != null && row.days >= 0 ? `${row.days} day${row.days === 1 ? '' : 's'}` : 'closed'}</small></span>
+          <span className="amt">{formatUSDC(row.ifRightMicro)}<small>if right</small></span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function FilterChips({ label, value, options, onChange }) {
+  return (
+    <div className="filter-chips">
+      <span>{label}</span>
+      <div role="group" aria-label={label}>
+        {options.map(([id, text]) => <button key={id} type="button" className={value === id ? 'active' : ''} aria-pressed={value === id} onClick={() => onChange(id)}>{text}</button>)}
+      </div>
+    </div>
+  )
+}
+
+function PositionsPanel({ rows, authed, busy, exitTicker, setExitTicker, exitingTickers, onExitPosition, onSelectMarket }) {
+  const [kind, setKind] = useState('all')
+  const [sort, setSort] = useState('soonest')
+  const [closing, setClosing] = useState('all')
+  const shown = sortPositionRows(filterPositionRows(rows, { kind, closing }), sort)
+  const open = rows.filter((row) => row.open).length
+  return (
+    <section className="portfolio-panel pf-positions" aria-label="Positions">
+      <div className="panel-head"><h2>Positions</h2><span>{open} open · {rows.length - open} closed</span></div>
+      <div className="pf-filters">
+        <FilterChips label="Show" value={kind} onChange={setKind} options={[['all', 'All'], ['binary', 'Yes/No'], ['future', 'Futures']]} />
+        <label className="pf-sort"><span>Sort by</span>
+          <select value={sort} onChange={(event) => setSort(event.target.value)}>
+            {Object.entries(POSITION_SORTS).map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+          </select>
+        </label>
+        <span className="pf-filters-gap" />
+        <FilterChips label="Closing" value={closing} onChange={setClosing} options={[['all', 'All'], ['7', '7 days'], ['30', '30 days']]} />
+      </div>
+      <div className="portfolio-table pf-table">
+        <div className="pf-row pf-pos-row header"><span>Market</span><span>Side</span><span>Contracts</span><span>Paid each</span><span>Price now</span><span>Value now</span><span>Change</span><span>If right, you receive</span><span>If wrong, you lose</span><span>Realized</span><span>Action</span></div>
+        {shown.length ? shown.map((row) => {
+          const { position, market, scalar, qty, mark } = row
+          const sideLabel = !row.open ? 'Closed' : scalar ? futuresPositionLabel(qty) : row.side
+          const exiting = exitingTickers.includes(position.ticker)
+          return (
+            <Fragment key={`${position.user_id || position.userId}-${position.ticker}`}>
+              <div className="pf-row pf-pos-row">
+                <span className="pf-market" data-label="Market">
+                  <button type="button" onClick={() => onSelectMarket(position.ticker)}>{marketName(market, position.ticker)}</button>
+                  <small>{position.ticker}{row.closeSeconds && row.open ? ` · closes ${formatDate({ seconds: row.closeSeconds }).replace(/, \d{4}$/, '')}${row.days != null && row.days >= 0 ? ` · ${row.days} days` : ''}` : ''}</small>
+                </span>
+                <span data-label="Side"><i className={`side-pill ${!row.open ? 'closed' : String(sideLabel).toLowerCase()}`}>{sideLabel}</i></span>
+                <span data-label="Contracts">{row.open ? Math.abs(qty) : '—'}</span>
+                <span className="dim" data-label="Paid each">{row.open ? (scalar ? formatFuturePrice(market, avgPriceTicks(position)) : `${Math.round(row.paidEachMicro / 10000)}¢`) : '—'}</span>
+                <span data-label="Price now">{row.open && mark ? (scalar ? formatFuturePrice(market, mark) : `${row.priceNowTicks}¢`) : '—'}</span>
+                <span data-label="Value now">{row.open && row.valueMicro ? formatUSDC(row.valueMicro) : '—'}</span>
+                <span className={row.open ? pnlClassName(row.changeMicro) : ''} data-label="Change">{row.open && mark ? formatSignedUSDC(row.changeMicro) : '—'}</span>
+                <span data-label="If right">{row.open ? formatUSDC(row.ifRightMicro) : '—'}</span>
+                <span data-label="If wrong">{row.open ? formatUSDC(row.ifWrongMicro) : '—'}</span>
+                <span className={pnlClassName(row.realized)} data-label="Realized">{row.realized ? formatSignedUSDC(row.realized) : formatUSDC(0)}</span>
+                <span data-label="Action">{row.open ? (
+                  <button className="exit-position-btn" type="button" disabled={!authed || busy || exiting} onClick={() => setExitTicker(exitTicker === position.ticker ? '' : position.ticker)}>
+                    {busy || exiting ? <Loader2 className="spin" size={14} /> : <LogOut size={14} />} {exiting ? 'Exiting' : 'Exit'}
+                  </button>) : null}
+                </span>
+              </div>
+              {exitTicker === position.ticker ? (
+                <ExitPriceForm
+                  key={position.ticker}
+                  position={position}
+                  market={market}
+                  mark={mark}
+                  busy={busy}
+                  onSubmit={async (ticks, count) => { if (await onExitPosition(position, ticks, count)) setExitTicker('') }}
+                  onCancel={() => setExitTicker('')}
+                />
+              ) : null}
+            </Fragment>
+          )
+        }) : <div className="portfolio-empty">{rows.length ? 'No positions match these filters.' : 'No positions yet.'}</div>}
+      </div>
+      <p className="pf-note">Price now is the last price of your side: the chance for Yes, 100 minus it for No. A Yes/No contract pays $1.00 if its side is right. For futures, the two outcome columns are the most the position can pay and lose inside its band.</p>
+    </section>
+  )
+}
+
+function OrdersPanel({ orders, marketByTicker, authed, busy, onCancelOrder, onSelectMarket }) {
+  const [kind, setKind] = useState('all')
+  const isFuture = (order) => isFutureMarket(marketByTicker[order.ticker])
+  const shown = ordersFilter(orders, kind, isFuture)
+  const waiting = orders.filter((order) => activeOrderStatus(order.status)).length
+  return (
+    <section className="portfolio-panel pf-orders" aria-label="Orders">
+      <div className="panel-head"><h2>Orders</h2><span>{waiting} waiting · {orders.length} total</span></div>
+      <div className="pf-filters">
+        <FilterChips label="Show" value={kind} onChange={setKind} options={[['all', 'All'], ['binary', 'Yes/No'], ['future', 'Futures']]} />
+        <span className="pf-filters-gap" />
+        <span className="pf-count">{shown.length} of {orders.length} orders</span>
+      </div>
+      <div className="portfolio-table pf-table">
+        <div className="pf-row pf-ord-row header"><span>Market</span><span>Order</span><span>Limit price</span><span>Contracts</span><span>Filled</span><span>Holds</span><span>Placed</span><span>Status</span><span>Action</span></div>
+        {shown.length ? shown.map((order) => {
+          const market = marketByTicker[order.ticker]
+          const scalar = isFutureMarket(market)
+          const rawPrice = order.price_ticks || order.priceTicks || order.avg_fill_price_ticks || order.avgFillPriceTicks
+          const intent = binaryIntent(order, rawPrice)
+          const price = scalar ? rawPrice : intent.ticks
+          const total = Number(order.count ?? 0)
+          const filledRaw = Number(order.filled_count ?? order.filledCount ?? 0)
+          const filled = orderStatusLabel(order.status) === 'Filled' && !filledRaw ? total : filledRaw
+          const active = activeOrderStatus(order.status)
+          const remaining = Math.max(0, total - filled)
+          const holds = !active || !remaining ? '—' : scalar ? '—' : intent.action === 'Buy' ? formatUSDC(remaining * Number(price || 0) * 10000) : `${remaining} contracts`
+          const placed = new Date(order.created_at || order.createdAt || 0)
+          const orderId = String(order.order_id || order.orderId || '')
+          return (
+            <div className="pf-row pf-ord-row" key={orderId}>
+              <span className="pf-market" data-label="Market">
+                <button type="button" onClick={() => onSelectMarket(order.ticker)}>{marketName(market, order.ticker)}</button>
+                <small>{orderId ? `${orderId.slice(-6).toUpperCase()} · ` : ''}{order.ticker}</small>
+              </span>
+              <span data-label="Order">{scalar ? futuresOrderLabel(order) : <>{intent.action} <i className={`side-pill ${String(intent.side).toLowerCase()}`}>{intent.side}</i></>}</span>
+              <span data-label="Limit price">{price ? (scalar ? formatFuturePrice(market, price) : `${price}¢`) : '—'}</span>
+              <span data-label="Contracts">{total || '—'}</span>
+              <span className="dim" data-label="Filled">{total ? `${filled}/${total}` : '—'}</span>
+              <span data-label="Holds">{holds}</span>
+              <span className="dim" data-label="Placed">{Number.isNaN(placed.getTime()) || !placed.getTime() ? '—' : placed.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+              <span className={active ? '' : 'dim'} data-label="Status">{formatPortfolioOrderStatus(order)}</span>
+              <span data-label="Action">{active ? <button className="cancel-order-btn" type="button" disabled={!authed || busy} onClick={() => onCancelOrder(order)}>Cancel</button> : null}</span>
+            </div>
+          )
+        }) : <div className="portfolio-empty">{orders.length ? 'No orders match this filter.' : 'No orders yet.'}</div>}
+      </div>
+    </section>
   )
 }
 
@@ -3626,27 +3758,6 @@ function buildPortfolioCurve(history, orders, metric) {
       value: cumulative,
     }
   })
-}
-
-function PortfolioOrderRow({ order, market, busy, authed, onCancel }) {
-  const scalar = isFutureMarket(market)
-  const rawPrice = order.avg_fill_price_ticks || order.avgFillPriceTicks || order.price_ticks || order.priceTicks
-  const intent = binaryIntent(order, rawPrice)
-  const price = scalar ? rawPrice : intent.ticks
-  const total = Number(order.count ?? 0)
-  const filledRaw = Number(order.filled_count ?? order.filledCount ?? 0)
-  const filled = orderStatusLabel(order.status) === 'Filled' && !filledRaw ? total : filledRaw
-  return (
-    <div className="portfolio-row orders-row">
-      <span data-label="Ticker">{order.ticker}</span>
-      <span data-label="Trade">{scalar ? futuresOrderLabel(order) : `${intent.action} ${intent.side}`}</span>
-      <span data-label="Price">{scalar ? formatFuturePrice(market, price) : `${price}¢`}</span>
-      <span data-label="Qty">{total || '—'}</span>
-      <span data-label="Filled">{total ? `${filled}/${total}` : '—'}</span>
-      <span data-label="Status">{formatPortfolioOrderStatus(order)}</span>
-      <span data-label="Action">{activeOrderStatus(order.status) ? <button className="cancel-order-btn" type="button" disabled={!authed || busy} onClick={onCancel}>Cancel</button> : null}</span>
-    </div>
-  )
 }
 
 function formatPortfolioOrderStatus(order) {
@@ -4138,10 +4249,18 @@ function pnlClassName(value) {
   return 'pnl-flat'
 }
 
+// Epoch seconds from either shape the API uses: { seconds } or an ISO string.
+function epochSeconds(value) {
+  if (!value) return 0
+  if (typeof value === 'object' && value.seconds != null) return Number(value.seconds) || 0
+  const ms = new Date(value).getTime()
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0
+}
+
 function formatDate(value) {
-  const seconds = value?.seconds
+  const seconds = epochSeconds(value)
   if (!seconds) return ''
-  return new Date(Number(seconds) * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+  return new Date(seconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 function formatSettlementRule(value) {
