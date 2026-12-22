@@ -579,15 +579,23 @@ fn update_cost_basis(
     }
 
     let closed_abs = current_qty.unsigned_abs().min(delta.unsigned_abs());
-    let current_avg_ticks = current_avg_micro / 10_000;
-    let price_difference_ticks = if current_qty > 0 {
-        trade_price_ticks.saturating_sub(current_avg_ticks)
+    // Average cost is kept as ticks x 10_000, so it carries sub-tick precision.
+    // Do the whole calculation in that scale and divide once at the end, instead
+    // of truncating the average to whole ticks first (which overstated longs and
+    // understated shorts by up to one tick per contract).
+    let price_difference_micro = if current_qty > 0 {
+        i128::from(trade_price_micro) - i128::from(current_avg_micro)
     } else {
-        current_avg_ticks.saturating_sub(trade_price_ticks)
+        i128::from(current_avg_micro) - i128::from(trade_price_micro)
     };
-    let realized_delta = price_difference_ticks
-        .saturating_mul(closed_abs as i64)
-        .saturating_mul(tick_value_micro);
+    let scaled = price_difference_micro * i128::from(closed_abs) * i128::from(tick_value_micro);
+    // Round to the nearest micro-USDC (half away from zero).
+    let rounded = if scaled >= 0 {
+        (scaled + 5_000) / 10_000
+    } else {
+        (scaled - 5_000) / 10_000
+    };
+    let realized_delta = rounded.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
     let next_realized = current_realized_micro.saturating_add(realized_delta);
     let next_avg = if next_qty == 0 || current_qty.signum() != next_qty.signum() {
         if next_qty == 0 {
@@ -671,6 +679,26 @@ mod tests {
 
         let (qty, avg, realized) = update_cost_basis(qty, avg, realized, -5, 65, 10_000);
         assert_eq!((qty, avg, realized), (15, 550_000, 500_000));
+    }
+
+    #[test]
+    fn realized_keeps_sub_tick_average_cost() {
+        // Long 7 at avg 45.4285 ticks (454_285 micro), sell 4 at 43 and 3 at 42.
+        let (qty, avg, realized) = update_cost_basis(7, 454_285, 0, -4, 43, 10_000);
+        assert_eq!((qty, avg), (3, 454_285));
+        assert_eq!(realized, -97_140);
+        let (qty, _avg, realized) = update_cost_basis(qty, avg, realized, -3, 42, 10_000);
+        assert_eq!(qty, 0);
+        // 4*(43-45.4285) + 3*(42-45.4285) cents = -19.9995 cents, about -$0.20
+        assert_eq!(realized, -199_995);
+    }
+
+    #[test]
+    fn realized_futures_round_trip_matches_cash() {
+        // 100 lots, avg 548.5 ticks, sold at 549: 0.5 tick x 100 x $1/tick (1_000_000 micro)
+        // tick_value is per-tick micro-USDC for the contract.
+        let (_q, _a, realized) = update_cost_basis(100, 5_485_000, 0, -100, 549, 1_000_000);
+        assert_eq!(realized, 50_000_000);
     }
 
     #[test]

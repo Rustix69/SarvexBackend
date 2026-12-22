@@ -485,6 +485,22 @@ impl OrderRouter for OrderRouterService {
                 .await?,
             ));
         }
+        // Reduce-only: the order may only close what the account holds (and has
+        // not promised to other working orders). Anything that would open or
+        // flip a position is refused, so a stop or take-profit can never turn
+        // into a new position after the original one is gone.
+        if request.reduce_only && risk.opening_qty > 0 {
+            let (code, reason) = if risk.closing_qty == 0 {
+                ("REDUCE_ONLY_NO_POSITION", "reduce-only order has no position to reduce")
+            } else {
+                ("REDUCE_ONLY_WOULD_INCREASE", "reduce-only order is larger than the position it can close")
+            };
+            self.mark_rejected(&order_id, code).await?;
+            return Ok(Response::new(
+                self.rejected_response(&request.user_id, &order_id, code, reason)
+                    .await?,
+            ));
+        }
         if let Err(error) = self
             .set_position_reservations(&order_id, risk.opening_qty, risk.closing_qty)
             .await

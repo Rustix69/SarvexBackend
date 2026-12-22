@@ -468,7 +468,10 @@ fn resolve_price(
     ticks: Option<i64>,
 ) -> Result<i64, sarvaex_sdk::SarvaexError> {
     match (ticks, price) {
-        (Some(t), _) => Ok(t),
+        (Some(_), Some(_)) => Err(sarvaex_sdk::SarvaexError::Validation(
+            "give either `price` or `price_ticks`, not both".into(),
+        )),
+        (Some(t), None) => Ok(t),
         (None, Some(p)) => PriceEncoding::for_contract(c).parse(p),
         (None, None) => Err(sarvaex_sdk::SarvaexError::Validation(
             "provide `price` or `price_ticks` for a limit order".into(),
@@ -927,7 +930,8 @@ impl SarvaexMcp {
                 t.parse::<OrderType>()
                     .map_err(sarvaex_sdk::SarvaexError::Validation)
             ),
-            None if p.price.is_none() && p.price_ticks.is_none() => OrderType::Market,
+            // LIMIT is the documented default. A missing price is an error below,
+            // never a silent market order.
             None => OrderType::Limit,
         };
         let contract = try_tool!(client.get_market(ticker).await);

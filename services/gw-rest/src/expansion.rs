@@ -529,7 +529,7 @@ pub(crate) async fn amend_order(
             ));
         }
         let replacement = OrderInput {
-            client_order_id: format!("amend-{}", &idempotency_key.chars().take(100).collect::<String>()),
+            client_order_id: prefixed_client_id("amend-", &idempotency_key),
             ticker: existing.ticker.clone(),
             side: side_name(existing.side).to_owned(),
             action: action_name(existing.action).to_owned(),
@@ -803,7 +803,7 @@ pub(crate) async fn close_position(
             return Err(error_response(StatusCode::BAD_REQUEST, "NO_POSITION", "there is no open position to close on this contract"));
         };
         let order = OrderInput {
-            client_order_id: format!("close-{}", &idempotency_key.chars().take(100).collect::<String>()),
+            client_order_id: prefixed_client_id("close-", &idempotency_key),
             ticker: ticker.clone(),
             side: side.to_owned(),
             action: "SELL".to_owned(),
@@ -1598,5 +1598,25 @@ mod tests {
         let later = fees_json(&FeeSchedule { taker_fee_bps: 50, maker_fee_bps: 0, maker_incentive_bps: 20 });
         assert_eq!(later["example"]["taker_fee_micro_usdc"], 25_500);
         assert_eq!(later["example"]["maker_incentive_micro_usdc"], 10_200);
+    }
+}
+
+/// `<prefix><key>` for replacement orders, without doubling the prefix when the
+/// caller's idempotency key already starts with it (the MCP server's does), and
+/// capped at 100 characters of key like before.
+fn prefixed_client_id(prefix: &str, key: &str) -> String {
+    let key = key.strip_prefix(prefix).unwrap_or(key);
+    format!("{prefix}{}", key.chars().take(100).collect::<String>())
+}
+
+#[cfg(test)]
+mod prefixed_client_id_tests {
+    use super::prefixed_client_id;
+
+    #[test]
+    fn does_not_double_the_prefix() {
+        assert_eq!(prefixed_client_id("amend-", "amend-abc"), "amend-abc");
+        assert_eq!(prefixed_client_id("amend-", "abc"), "amend-abc");
+        assert_eq!(prefixed_client_id("close-", "close-x"), "close-x");
     }
 }
