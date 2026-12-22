@@ -3089,3 +3089,45 @@ button.side-line:hover span { color: #fff; }
   .terminal-watchlist { display: block; position: fixed; z-index: 30; top: 112px; left: 8px; bottom: 8px; width: 240px; overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,.55); }
 }
 @media (max-width: 760px) { .terminal-toolbar { margin-bottom: 5px; } }
+
+/* ===== Terminal, final design v11: one wide column plus the ticket; book, tabs and trades sit under the chart ===== */
+.terminal-page.v11 { max-width: 1360px; margin: 0 auto; grid-template-columns: 184px minmax(0, 1fr) 392px; background: transparent; padding: 8px 0 40px; align-items: start; }
+.terminal-page.v11.watch-closed { grid-template-columns: minmax(0, 1fr) 392px; }
+.terminal-page.v11 .trade-side { display: grid; gap: 8px; align-content: start; position: sticky; top: 8px; grid-column: auto; grid-row: auto; min-width: 0; }
+.terminal-page.v11 .trade-side > .trade-ticket-column { grid-column: auto; grid-row: auto; }
+.terminal-page.v11 .market-main { overflow: visible; display: grid; gap: 0; align-content: start; }
+.terminal-page.v11 .terminal-toolbar { margin-bottom: 8px; }
+.terminal-page.v11 .terminal-toolbar .back-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; background: transparent; color: #8e8d96; font: 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
+.terminal-page.v11 .terminal-toolbar .back-btn:hover { color: #f1eff5; }
+.terminal-page.v11 .markets-toggle { border-radius: 4px; height: 28px; font: 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.terminal-page.v11 .markets-step { border-radius: 4px; width: 26px; height: 26px; }
+.terminal-page.v11 .markets-count { font: 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.terminal-page.v11 .detail-heading { border-bottom: 0; }
+.terminal-page.v11 .metric-row { border-bottom: 0; min-height: 36px; align-items: center; }
+.terminal-page.v11 .metric-chance strong { font-size: 18px; margin-right: 4px; color: #f1eff5; }
+.info-strip-wrap { border: 1px solid #292a30; border-top: 0; background: #17171a; margin-bottom: 8px; }
+.info-strip { display: grid; grid-template-columns: 1.1fr 1fr 1fr auto; }
+.info-strip > div { padding: 13px 16px; border-right: 1px solid #292a30; min-width: 0; display: grid; gap: 5px; align-content: center; }
+.info-strip > div span { color: #77767e; font: 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.info-strip > div strong { color: #e8e6ef; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.info-rule-btn { display: inline-flex; align-items: center; gap: 7px; padding: 0 18px; border: 0; background: transparent; color: #b9b7c1; font: 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
+.info-rule-btn:hover { color: #f1eff5; }
+.info-rule-btn svg { transition: transform .15s; }
+.info-rule-btn svg.open { transform: rotate(90deg); }
+.info-strip-wrap .oracle-details { margin: 0; border: 0; border-top: 1px solid #292a30; }
+.terminal-page.v11 .lower-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 8px; margin-top: 8px; align-items: start; }
+.terminal-page.v11 .lower-grid > .side-panel { min-width: 0; max-height: none; grid-column: auto; grid-row: auto; }
+.terminal-page.v11 .lower-grid .side-resize-w { display: none; }
+.terminal-page.v11 .lower-grid .side-panel-body { max-height: 420px; }
+.terminal-page.v11 .lower-grid .trades-card { min-width: 0; }
+@media (max-width: 1250px) {
+  .terminal-page.v11, .terminal-page.v11.watch-closed { grid-template-columns: minmax(0, 1fr) 340px; padding-inline: 8px; }
+  .terminal-page.v11 .terminal-watchlist { position: fixed; }
+}
+@media (max-width: 1000px) {
+  .terminal-page.v11, .terminal-page.v11.watch-closed { display: block; }
+  .terminal-page.v11 .trade-side { position: static; margin-top: 8px; }
+  .terminal-page.v11 .lower-grid { grid-template-columns: 1fr; }
+  .info-strip { grid-template-columns: 1fr 1fr; }
+  .info-strip > div { border-bottom: 1px solid #292a30; }
+}

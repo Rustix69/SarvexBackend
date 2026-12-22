@@ -88,7 +88,6 @@ const LIVE_PAGE_REFRESH_MS = 6000
 const MARKET_LIST_REFRESH_MS = 30000
 const FILL_PAGE_LIMIT = 500
 const FILL_HISTORY_LIMIT = 600
-const CHART_MODE_KEY = 'sarvex_binary_chart'
 const API_REQUEST_TIMEOUT_MS = 15000
 const SCALAR_KIND = 2
 const MARKET_SECTIONS = ['Trending', 'Economics', 'Finance', 'Crypto', 'Commodities', 'Climate', 'Geopolitics / Shipping']
@@ -2222,7 +2221,7 @@ function useWatchlistOpen() {
   return [open, toggle]
 }
 
-function TerminalToolbar({ open, onToggle, markets, selectedTicker, onSelect }) {
+function TerminalToolbar({ open, onToggle, markets, selectedTicker, onSelect, onBack, backLabel }) {
   const index = markets.findIndex((item) => item.ticker === selectedTicker)
   const step = (delta) => {
     if (!markets.length) return
@@ -2234,11 +2233,37 @@ function TerminalToolbar({ open, onToggle, markets, selectedTicker, onSelect }) 
       <button type="button" className={open ? 'markets-toggle active' : 'markets-toggle'} aria-haspopup="true" aria-expanded={open} aria-keyshortcuts="M" onClick={onToggle}>
         <ListIcon size={14} />Markets<kbd aria-hidden="true">M</kbd>
       </button>
-      {index >= 0 && <span className="markets-count">{index + 1} of {markets.length}</span>}
+      <button className="back-btn" type="button" onClick={onBack}><ArrowLeft size={14} /> {backLabel}</button>
       <span className="terminal-toolbar-gap" />
-      <button type="button" className="markets-step" aria-label="Previous market" onClick={() => step(-1)}><ChevronLeft size={15} /></button>
-      <button type="button" className="markets-step" aria-label="Next market" onClick={() => step(1)}><ChevronRight size={15} /></button>
+      <button type="button" className="markets-step" aria-label="Previous market" onClick={() => step(-1)}><ChevronLeft size={14} /></button>
+      {index >= 0 && <span className="markets-count">{index + 1} of {markets.length}</span>}
+      <button type="button" className="markets-step" aria-label="Next market" onClick={() => step(1)}><ChevronRight size={14} /></button>
     </div>
+  )
+}
+
+// Settles on / closes in / pays (or band) strip under the title, with the full
+// oracle and settlement details folded behind "Read the rule".
+function MarketInfoStrip({ market }) {
+  const [open, setOpen] = useState(false)
+  const [now] = useState(() => Date.now())
+  const future = isFutureMarket(market)
+  const closeSeconds = Number((market?.close_at || market?.closeAt)?.seconds || 0)
+  const days = closeSeconds ? Math.ceil((closeSeconds * 1000 - now) / 86400000) : null
+  const resolution = formatDate(market?.expected_resolution_at || market?.expectedResolutionAt)
+  const source = market?.settlement_source || market?.settlementSource || 'Not published'
+  return (
+    <section className="info-strip-wrap">
+      <div className="info-strip">
+        <div><span>Settles on</span><strong>{source}{resolution ? `, ${resolution}` : ''}</strong></div>
+        <div><span>{days != null && days < 0 ? 'Trading closed' : days != null ? `Closes in ${days} day${days === 1 ? '' : 's'}` : 'Trading closes'}</span><strong>{formatDate(market?.close_at || market?.closeAt) || '—'}</strong></div>
+        {future
+          ? <div><span>Band (floor – cap)</span><strong>{formatFutureRange(market)}</strong></div>
+          : <div><span>Pays if Yes</span><strong>$1.00 / contract</strong></div>}
+        <button type="button" className="info-rule-btn" aria-expanded={open} onClick={() => setOpen((value) => !value)}>Read the rule <ChevronRight size={13} className={open ? 'open' : ''} /></button>
+      </div>
+      {open && <OracleDetails market={market} />}
+    </section>
   )
 }
 
@@ -2632,29 +2657,18 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
   // The ticket's Yes/No choice also decides which side of the book is shown.
   const [outcome, setOutcome] = useState('YES')
   // Which chart: the existing price & order-flow chart, or the probability chart. Remembered per browser.
-  const [chartMode, setChartMode] = useState(() => {
-    // Event contracts open on the probability chart; futures have no strike ladder, so they open on price.
-    const fallback = market.kind === 2 ? 'price' : 'probability'
-    try {
-      const saved = localStorage.getItem(CHART_MODE_KEY)
-      return saved === 'probability' || saved === 'price' ? saved : fallback
-    } catch { return fallback }
-  })
-  const pickChartMode = (mode) => {
-    setChartMode(mode)
-    try { localStorage.setItem(CHART_MODE_KEY, mode) } catch { /* private mode */ }
-  }
+  const [chartMode, setChartMode] = useState(market.kind === 2 ? 'price' : 'probability')
+  const pickChartMode = setChartMode
   const pick = (next) => {
     setPreset({ ...next, key: Date.now() })
     document.querySelector('#trade-ticket')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }
 
   return (
-    <main className={watchlistOpen ? 'detail-page terminal-page' : 'detail-page terminal-page watch-closed'}>
+    <main className={watchlistOpen ? 'detail-page terminal-page v11' : 'detail-page terminal-page v11 watch-closed'}>
       {watchlistOpen && <TerminalWatchlist markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} pinnedTickers={pinnedTickers} />}
       <section className="market-main">
-        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} />
-        <button className="back-btn" type="button" onClick={onBack}><ArrowLeft size={16} /> All markets</button>
+        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} onBack={onBack} backLabel="All markets" />
         <div className="detail-heading">
           <ContractLogo market={market} className="market-avatar xl" />
           <div>
@@ -2665,10 +2679,13 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
         </div>
 
         <div className="metric-row">
+          <span className="metric-chance"><strong>{last}%</strong> chance of Yes</span>
           <span>Last traded: <strong>{last}¢</strong></span>
           {formatDate(market.close_at || market.closeAt || market.expected_resolution_at) && <span><Clock3 size={15} /> {formatDate(market.close_at || market.closeAt || market.expected_resolution_at)}</span>}
           <span><Activity size={15} /> {fills.length} recent fills</span>
         </div>
+
+        <MarketInfoStrip market={market} />
 
         <div className="chart-mode-toggle" role="tablist" aria-label="Chart">
           <button type="button" role="tab" aria-selected={chartMode === 'price'} className={chartMode === 'price' ? 'active' : ''} onClick={() => pickChartMode('price')}>Price &amp; order flow</button>
@@ -2680,20 +2697,18 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
 
         <EventLadder market={market} markets={watchlist} prices={marketPrices} onSelect={onSelect} />
 
-        <OracleDetails market={market} />
-
         <section className="contracts-table">
           <ContractRow outcome="YES" chance={bestAsk || last} quote={quotes.YES} onPick={pick} />
           <ContractRow outcome="NO" chance={100 - (bestBid || last)} quote={quotes.NO} onPick={pick} />
         </section>
 
         <section className="lower-grid">
+          <SidePanelTabs book={<OrderBook book={orderbook} market={market} onPick={pick} outcome={outcome} onOutcomeChange={setOutcome} />} fills={fills} market={market} account={account} />
           <RecentTrades fills={fills} market={market} />
         </section>
       </section>
 
       <aside className="trade-side">
-        <SidePanelTabs book={<OrderBook book={orderbook} market={market} onPick={pick} outcome={outcome} onOutcomeChange={setOutcome} />} fills={fills} market={market} account={account} />
         <div className="trade-ticket-column">
           <TradeTicket
             market={market}
@@ -2729,11 +2744,10 @@ function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, 
   const multiplier = Number(market.multiplier_micro_per_display_unit ?? market.multiplierMicroPerDisplayUnit ?? market.multiplier_micro_usdc ?? market.multiplierMicroUsdc ?? 0)
 
   return (
-    <main className={watchlistOpen ? 'detail-page terminal-page' : 'detail-page terminal-page watch-closed'}>
+    <main className={watchlistOpen ? 'detail-page terminal-page v11' : 'detail-page terminal-page v11 watch-closed'}>
       {watchlistOpen && <TerminalWatchlist markets={watchlist} fills={watchlistFills} selectedTicker={market.ticker} onSelect={onSelect} pinnedTickers={pinnedTickers} />}
       <section className="market-main">
-        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} />
-        <button className="back-btn" type="button" onClick={onBack}><ArrowLeft size={16} /> All futures</button>
+        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} onBack={onBack} backLabel="All futures" />
         <div className="detail-heading">
           <ContractLogo market={market} className="market-avatar xl" />
           <div>
@@ -2749,6 +2763,8 @@ function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, 
           <span><Activity size={15} /> {fills.length} recent fills</span>
           <span>Tick: <strong>{formatFutureTick(market)}</strong></span>
         </div>
+
+        <MarketInfoStrip market={market} />
 
         <section className="chart-card">
           <div className="future-chart-topline">
@@ -2772,8 +2788,6 @@ function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, 
           <KlineFutureChart fills={fills} market={market} period={chartPeriod} />
         </section>
 
-        <OracleDetails market={market} />
-
         <section className="contracts-table future-contracts">
           <button className="contract-row" type="button" onClick={() => document.querySelector('#trade-ticket')?.scrollIntoView({ behavior: 'smooth' })}>
             <div><strong>Long higher</strong><span>Payoff rises when final value is above entry.</span></div>
@@ -2788,12 +2802,12 @@ function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, 
         </section>
 
         <section className="lower-grid">
+          <SidePanelTabs book={<OrderBook book={orderbook} market={market} />} fills={fills} market={market} account={account} />
           <RecentTrades fills={fills} market={market} />
         </section>
       </section>
 
       <aside className="trade-side">
-        <SidePanelTabs book={<OrderBook book={orderbook} market={market} />} fills={fills} market={market} account={account} />
         <div className="trade-ticket-column">
           <FutureTradeTicket
             key={market.ticker}
