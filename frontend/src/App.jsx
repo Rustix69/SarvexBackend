@@ -2157,26 +2157,18 @@ function FutureCard({ market, fills, marketPrices, onClick }) {
   )
 }
 
-const WATCHLIST_OPEN_KEY = 'sarvaex.terminal.markets_open'
 
 // Whether the Markets list is showing beside the terminal. Closed by default so
 // the chart, book and ticket get the width; remembered between visits, and the
 // M key toggles it (ignored while typing in a field).
 function useWatchlistOpen() {
-  const [open, setOpen] = useState(() => {
-    try { return localStorage.getItem(WATCHLIST_OPEN_KEY) === '1' } catch { return false }
-  })
-  const toggle = useCallback(() => {
-    setOpen((value) => {
-      const next = !value
-      try { localStorage.setItem(WATCHLIST_OPEN_KEY, next ? '1' : '0') } catch { /* private mode */ }
-      return next
-    })
-  }, [])
+  const [open, setOpen] = useState(false)
+  const toggle = useCallback(() => setOpen((value) => !value), [])
   useEffect(() => {
     const onKey = (event) => {
-      if (event.key !== 'm' && event.key !== 'M') return
       if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key === 'Escape') { setOpen(false); return }
+      if (event.key !== 'm' && event.key !== 'M') return
       const el = event.target
       if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return
       event.preventDefault()
@@ -2188,7 +2180,55 @@ function useWatchlistOpen() {
   return [open, toggle]
 }
 
-function TerminalToolbar({ open, onToggle, markets, selectedTicker, onSelect, onBack, backLabel }) {
+// Markets list as a slide-in side modal: search box, category chips, bookmarked first, picking a market closes it.
+function MarketsDrawer({ open, onClose, markets, selectedTicker, onSelect, prices = {}, fills = [], pinnedTickers = [] }) {
+  const [query, setQuery] = useState('')
+  const [category, setCategory] = useState('All')
+  if (!open) return null
+  const pinned = new Set(pinnedTickers)
+  const categories = ['All', ...new Set(markets.map(binaryCardCategory))].slice(0, 7)
+  const q = query.trim().toLowerCase()
+  const shown = markets.filter((m) => (category === 'All' || binaryCardCategory(m) === category) && (!q || `${m.question || ''} ${m.underlying || ''} ${m.ticker}`.toLowerCase().includes(q)))
+  const futures = markets.some(isFutureMarket)
+  const item = (m) => {
+    const px = prices[m.ticker]
+    const cents = px == null ? null : Math.max(1, Math.min(99, Math.round(Number(px))))
+    return (
+      <button type="button" key={m.ticker} className={m.ticker === selectedTicker ? 'mk-item active' : 'mk-item'} onClick={() => { onSelect(m.ticker); onClose() }}>
+        <ContractLogo market={m} className="watch-icon" />
+        <span className="mk-name"><b>{String(m.question || m.underlying || m.ticker).replace(/^Underlying:\s*/i, '')}</b><small>{m.ticker}</small></span>
+        {isFutureMarket(m)
+          ? <span className="mk-px">{fills.some((f) => f.ticker === m.ticker) ? formatFuturePrice(m, impliedPrice(m, fills)) : '--'}</span>
+          : <span className="mk-px"><i className="yes">{cents == null ? '—' : `${cents}¢`}</i><i className="no">{cents == null ? '—' : `${100 - cents}¢`}</i></span>}
+      </button>
+    )
+  }
+  const marked = shown.filter((m) => pinned.has(m.ticker))
+  const rest = shown.filter((m) => !pinned.has(m.ticker))
+  return createPortal(
+    <>
+      <div className="mk-scrim" onClick={onClose} />
+      <aside className="mk-drawer" role="dialog" aria-label="Markets">
+        <div className="mk-head">
+          <span><i className="pf-tag">MKT</i>Markets<small>{markets.length} open</small></span>
+          <button type="button" onClick={onClose} aria-label="Close markets"><kbd>M</kbd><X size={14} /></button>
+        </div>
+        <div className="mk-tools">
+          <label className="mk-find"><Search size={13} /><input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by name or code" aria-label="Filter markets" /></label>
+          <div className="mk-chips">{categories.map((c) => <button type="button" key={c} className={c === category ? 'active' : ''} onClick={() => setCategory(c)}>{c}</button>)}</div>
+        </div>
+        <div className="mk-list">
+          {marked.length > 0 && <div className="mk-group">Bookmarked</div>}
+          {marked.map(item)}
+          {rest.length > 0 && <div className="mk-group">All {futures ? 'futures' : 'markets'}</div>}
+          {rest.map(item)}
+          {!shown.length && <div className="mk-group">No matches</div>}
+        </div>
+      </aside>
+    </>, document.body)
+}
+
+function TerminalToolbar({ open, onToggle, markets, selectedTicker, onSelect, onBack, backLabel, prices, fills, pinnedTickers }) {
   const index = markets.findIndex((item) => item.ticker === selectedTicker)
   const step = (delta) => {
     if (!markets.length) return
@@ -2205,6 +2245,7 @@ function TerminalToolbar({ open, onToggle, markets, selectedTicker, onSelect, on
       <button type="button" className="markets-step" aria-label="Previous market" onClick={() => step(-1)}><ChevronLeft size={14} /></button>
       {index >= 0 && <span className="markets-count">{index + 1} of {markets.length}</span>}
       <button type="button" className="markets-step" aria-label="Next market" onClick={() => step(1)}><ChevronRight size={14} /></button>
+      <MarketsDrawer open={open} onClose={onToggle} markets={markets} selectedTicker={selectedTicker} onSelect={onSelect} prices={prices} fills={fills} pinnedTickers={pinnedTickers} />
     </div>
   )
 }
@@ -2231,26 +2272,6 @@ function MarketInfoStrip({ market }) {
       </div>
       {open && <OracleDetails market={market} />}
     </section>
-  )
-}
-
-function TerminalWatchlist({ markets, selectedTicker, onSelect, fills = [], pinnedTickers = [] }) {
-  const pinned = new Set(pinnedTickers)
-  const orderedMarkets = [...markets].sort((a, b) => Number(pinned.has(b.ticker)) - Number(pinned.has(a.ticker)))
-
-  return (
-    <aside className="terminal-watchlist">
-      <div className="terminal-watchlist-head"><span><i className="pf-tag">MKT</i>Markets</span><span><RefreshCw size={12} /></span></div>
-      <div className="terminal-watchlist-list">
-        {orderedMarkets.slice(0, 14).map((item, index) => <button className={`${item.ticker === selectedTicker ? 'watch-item active' : 'watch-item'}${pinned.has(item.ticker) ? ' pinned' : ''}`} type="button" key={item.ticker} onClick={() => onSelect(item.ticker)}>
-          <ContractLogo market={item} className="watch-icon" />
-          <span><b>{pinned.has(item.ticker) && <span className="watch-pin" aria-label="Pinned">•</span>}{item.question || item.ticker}</b>{isFutureMarket(item)
-            ? <small>{fills.some((fill) => fill.ticker === item.ticker) ? formatFuturePrice(item, impliedPrice(item, fills)) : '--'}</small>
-            : <small>{Math.max(1, Math.min(99, impliedPrice(item, fills)))}¢ <em>{100 - Math.max(1, Math.min(99, impliedPrice(item, fills)))}¢</em></small>}</span>
-        </button>)}
-      </div>
-      {!markets.length && <div className="watch-empty">No markets loaded</div>}
-    </aside>
   )
 }
 
@@ -2629,10 +2650,9 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
   }
 
   return (
-    <main className={watchlistOpen ? 'detail-page terminal-page v11' : 'detail-page terminal-page v11 watch-closed'}>
-      {watchlistOpen && <TerminalWatchlist markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} pinnedTickers={pinnedTickers} />}
+    <main className="detail-page terminal-page v11 watch-closed">
       <section className="market-main">
-        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} onBack={onBack} backLabel="All markets" />
+        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} onBack={onBack} backLabel="All markets" prices={marketPrices} pinnedTickers={pinnedTickers} />
         <div className="detail-heading">
           <ContractLogo market={market} className="market-avatar xl" />
           <div>
@@ -2701,10 +2721,9 @@ function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, 
   const multiplier = Number(market.multiplier_micro_per_display_unit ?? market.multiplierMicroPerDisplayUnit ?? market.multiplier_micro_usdc ?? market.multiplierMicroUsdc ?? 0)
 
   return (
-    <main className={watchlistOpen ? 'detail-page terminal-page v11' : 'detail-page terminal-page v11 watch-closed'}>
-      {watchlistOpen && <TerminalWatchlist markets={watchlist} fills={watchlistFills} selectedTicker={market.ticker} onSelect={onSelect} pinnedTickers={pinnedTickers} />}
+    <main className="detail-page terminal-page v11 watch-closed">
       <section className="market-main">
-        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} onBack={onBack} backLabel="All futures" />
+        <TerminalToolbar open={watchlistOpen} onToggle={toggleWatchlist} markets={watchlist} selectedTicker={market.ticker} onSelect={onSelect} onBack={onBack} backLabel="All futures" fills={watchlistFills} pinnedTickers={pinnedTickers} />
         <div className="detail-heading">
           <ContractLogo market={market} className="market-avatar xl" />
           <div>
