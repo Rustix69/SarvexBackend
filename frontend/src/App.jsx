@@ -2655,7 +2655,11 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
           ? <PriceFlowChart key={market.ticker} market={market} markets={watchlist} fills={fills} bestBid={bestBid} bestAsk={bestAsk} getPublic={getPublic} />
           : <section className="binary-chart-shell"><ProbabilityChart market={market} markets={watchlist} prices={marketPrices} getPublic={getPublic} /></section>}
 
-        <EventLadder market={market} markets={watchlist} prices={marketPrices} onSelect={onSelect} />
+        <EventLadder market={market} markets={watchlist} prices={marketPrices} onSelect={onSelect} getPublic={getPublic} liveBook={orderbook}
+          renderBook={(m, book, active) => {
+            const one = outcomeBook(book, 'YES')
+            return <BookLadder asks={[...one.asks].reverse()} bids={one.bids} spreadLabel={`${spread(one)}¢`} market={m} onPick={active ? (type, price) => pick(ticketPreset('YES', type, price)) : undefined} />
+          }} />
 
         <section className="contracts-table">
           <ContractRow outcome="YES" chance={bestAsk || last} quote={quotes.YES} onPick={pick} />
@@ -3752,7 +3756,48 @@ function OrderBook({ book, market, onPick, outcome = 'YES', onOutcomeChange }) {
   )
 }
 
-function BookLadder({ asks, bids, spreadLabel, market, compact = false, onPick }) {
+// Side-by-side book: bids on the left, asks on the right, best price on the top row of each side.
+function MirrorBook({ asks, bids, spreadLabel, market, onPick }) {
+  const tick = (l) => Number(l.price_ticks ?? l.priceTicks)
+  const qtyOf = (l) => Number(l.total_qty ?? l.totalQty)
+  const bidLevels = bids.filter(Boolean)
+  const askLevels = asks.filter(Boolean).slice().reverse()
+  const running = (levels) => { let sum = 0; return levels.map((l) => (sum += qtyOf(l))) }
+  const bidTotals = running(bidLevels)
+  const askTotals = running(askLevels)
+  const maxTotal = Math.max(1, bidTotals.at(-1) || 0, askTotals.at(-1) || 0)
+  const bestAsk = askLevels.length ? Math.min(...askLevels.map(tick)) : NaN
+  const bestBid = bidLevels.length ? Math.max(...bidLevels.map(tick)) : NaN
+  const mid = !isFutureMarket(market) && Number.isFinite(bestAsk) && Number.isFinite(bestBid) ? (bestAsk + bestBid) / 2 : null
+  const fmt = (l) => (isFutureMarket(market) ? formatFuturePrice(market, tick(l)) : `${tick(l)}¢`)
+  const cell = (level, type, total) => {
+    if (!level) return <div className={`mirror-cell ${type}`} aria-hidden="true" />
+    const body = type === 'bid'
+      ? <><i style={{ width: `${(total / maxTotal) * 100}%` }} /><span className="tot">{total.toLocaleString()}</span><span>{qtyOf(level).toLocaleString()}</span><span className="px">{fmt(level)}</span></>
+      : <><i style={{ width: `${(total / maxTotal) * 100}%` }} /><span className="px">{fmt(level)}</span><span>{qtyOf(level).toLocaleString()}</span><span className="tot">{total.toLocaleString()}</span></>
+    if (!onPick) return <div className={`mirror-cell ${type}`}>{body}</div>
+    const label = `${type === 'ask' ? 'Buy' : 'Sell'} at ${fmt(level)}`
+    return <button type="button" className={`mirror-cell ${type}`} title={label} aria-label={label} onClick={() => onPick(type, tick(level))}>{body}</button>
+  }
+  const rows = Math.max(bidLevels.length, askLevels.length)
+  return (
+    <>
+      <div className="mirror-head">
+        <div><span>Total</span><span>Qty</span><span>Bid</span></div>
+        <div><span>Ask</span><span>Qty</span><span>Total</span></div>
+      </div>
+      <div className="book-mirror">
+        {Array.from({ length: rows }, (_, i) => (
+          <div className="mirror-row" key={i}>{cell(bidLevels[i], 'bid', bidTotals[i])}{cell(askLevels[i], 'ask', askTotals[i])}</div>
+        ))}
+      </div>
+      <div className="spread-row"><span>Spread <b>{spreadLabel}</b></span>{mid != null && <span>Mid <b>{Number.isInteger(mid) ? mid : mid.toFixed(1)}¢</b></span>}</div>
+    </>
+  )
+}
+
+function BookLadder({ asks, bids, spreadLabel, market, compact = false, onPick, mirrored = true }) {
+  if (mirrored) return <MirrorBook asks={asks} bids={bids} spreadLabel={spreadLabel} market={market} onPick={onPick} />
   const tick = (l) => Number(l.price_ticks ?? l.priceTicks)
   const qtyOf = (l) => Number(l.total_qty ?? l.totalQty)
   const levels = [...asks, ...bids].filter(Boolean)
