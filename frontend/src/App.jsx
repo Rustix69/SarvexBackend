@@ -165,7 +165,7 @@ function App() {
   const [futures, setFutures] = useState([])
   const [selectedTicker, setSelectedTicker] = useState(() => tickerFromPath(window.location.pathname))
   const [searchQuery, setSearchQuery] = useState('')
-  const [orderbook, setOrderbook] = useState(null)
+  const orderbook = useLiveOrderBook(selectedTicker, api)
   const [fills, setFills] = useState([])
   const [balance, setBalance] = useState(null)
   const [positions, setPositions] = useState([])
@@ -444,8 +444,6 @@ function App() {
     const fillsByMarket = await Promise.all(fillContracts.map((market) => fetchMarketFills(market.ticker).catch(() => [])))
     const incomingFills = fillsByMarket.flat()
     setFills((current) => mergeRecentFills(current, incomingFills, visibleContracts.map((market) => market.ticker)))
-    if (!ticker) return
-    setOrderbook(await api(`/v1/markets/${ticker}/orderbook?depth=12`, { auth: false }))
   }, [api, fetchMarketFills])
 
   const refreshBookMarks = useCallback(async (nextPositions = [], nextOrders = []) => {
@@ -2634,6 +2632,35 @@ function SideTabBody({ id, fills, market, account }) {
   return null
 }
 
+// The selected market's order book, polled on its own so it does not wait behind the market list and fills.
+// Answers are kept per ticker (a slow reply for the previous market can never paint over the new one), the last
+// good book stays up through a failed or momentarily empty reply, and nothing is shown for a different market.
+function useLiveOrderBook(ticker, api) {
+  const [state, setState] = useState({ ticker: null, book: null })
+  useEffect(() => {
+    if (!ticker) return undefined
+    let alive = true
+    let empties = 0
+    const load = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      try {
+        const book = await api(`/v1/markets/${ticker}/orderbook?depth=12`, { auth: false })
+        if (!alive) return
+        const levels = (book?.bids?.length || 0) + (book?.asks?.length || 0)
+        empties = levels ? 0 : empties + 1
+        // One empty reply is usually a blip; accept an empty book only if it repeats.
+        setState((cur) => (levels || empties >= 3 || cur.ticker !== ticker ? { ticker, book } : cur))
+      } catch { /* keep the last book; the next poll retries */ }
+    }
+    load()
+    const id = setInterval(load, LIVE_TRADE_REFRESH_MS)
+    const onVisible = () => { if (!document.hidden) load() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { alive = false; clearInterval(id); document.removeEventListener('visibilitychange', onVisible) }
+  }, [ticker, api])
+  return state.ticker === ticker ? state.book : null
+}
+
 function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin, account }) {
   const [watchlistOpen, toggleWatchlist] = useWatchlistOpen()
   const bestBid = Number(orderbook?.bids?.[0]?.price_ticks || orderbook?.bids?.[0]?.priceTicks || 0)
@@ -3806,6 +3833,7 @@ function MirrorBook({ asks, bids, spreadLabel, market, onPick }) {
         <div><span>Ask</span><span>Qty</span><span>Total</span></div>
       </div>
       <div className="book-mirror">
+        {rows === 0 && <div className="strike-book-wait">No orders in this book yet</div>}
         {Array.from({ length: rows }, (_, i) => (
           <div className="mirror-row" key={i}>{cell(bidLevels[i], 'bid', bidTotals[i])}{cell(askLevels[i], 'ask', askTotals[i])}</div>
         ))}
