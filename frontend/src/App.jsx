@@ -37,7 +37,6 @@ import ProbabilityChart from './ProbabilityChart'
 import PriceFlowChart from './PriceFlowChart'
 import { buildKlineBars, futureMeta, futureConfigurationIssue, futureLimitPriceIssue, parseFutureInput } from './futures'
 import MatrixBackdrop from './vendor/MatrixBackdrop'
-import MidPriceChart from './vendor/chart/MidPriceChart'
 import { BinaryCard } from './vendor/binary-cards/BinaryMarkets'
 import { BINARY_CSS } from './vendor/binary-cards/binary-core'
 import { CARD_CSS } from './vendor/futures-cards/cards-core'
@@ -1857,6 +1856,7 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack, onOpenVotes }) {
 }
 
 function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, searchQuery, api, authed, onLogin, onOpenRequests }) {
+  const getPublic = useCallback((path) => api(path, { auth: false }), [api])
   const [section, setSection] = useState('Trending')
   const onOpenSection = setSection
   const filteredMarkets = markets.filter((market) => marketMatchesSearch(market, searchQuery))
@@ -1905,7 +1905,7 @@ function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, sear
             </section>
           ))
         ) : (
-          <SectionView key={section} section={section} markets={rows} fills={fills} marketPrices={marketPrices} onSelect={onSelect} />
+          <SectionView key={section} section={section} markets={rows} fills={fills} marketPrices={marketPrices} onSelect={onSelect} getPublic={getPublic} />
         )
       ) : <div className="loading-panel">No markets match your search.</div>}
       <footer className="status-bar"><span><i /> Connected</span><span>{markets.filter((m) => !m.catalogOnly).length} live</span></footer>
@@ -1952,48 +1952,12 @@ function FeaturedFutureCard({ market, fills, marketPrices, onOpen, nav }) {
   )
 }
 
-function FeaturedMarketCard({ market, fills, marketPrices, onOpen, nav }) {
+function FeaturedMarketCard({ market, markets, fills, marketPrices, getPublic, onOpen, nav }) {
   const price = Math.max(1, Math.min(99, Number(marketPrices[market.ticker] || impliedPrice(market, fills))))
   const yesAsk = Math.round(price)
   const noAsk = 100 - yesAsk
   const settlementSource = market.settlement_source || market.settlementSource || 'Not published'
   const marketFills = fills.filter((fill) => fill.ticker === market.ticker)
-  const getData = useCallback(async (range) => {
-    const now = Date.now()
-    const rangeMs = { '1H': 3600000, '6H': 21600000, '1D': 86400000, '1W': 604800000, '1M': 2592000000, ALL: Infinity }[range] || 86400000
-    const source = marketFills
-      .map((fill, index) => ({
-        fill,
-        index,
-        price: Math.max(1, Math.min(99, Number(fill.price_ticks || fill.priceTicks || price))),
-        t: fillTimestamp(fill, index, marketFills.length, now),
-      }))
-      .filter((item) => item.t >= now - rangeMs)
-      .sort((a, b) => a.t - b.t)
-
-    const history = source.length >= 2
-      ? source.map((item) => ({ t: item.t, bid: Math.max(1, item.price - 1), ask: Math.min(99, item.price + 1) }))
-      : Array.from({ length: 7 }, (_, index) => {
-        const t = now - (6 - index) * 3600000
-        const drift = source.length ? (source[0].price - price) * (index / 6) : 0
-        const midpoint = Math.max(1, Math.min(99, price + drift))
-        return { t, bid: Math.max(1, midpoint - 1), ask: Math.min(99, midpoint + 1) }
-      })
-
-    return {
-      points: history,
-      fills: source.map((item) => ({
-        t: item.t,
-        price: item.price,
-        qty: Number(item.fill.count || item.fill.qty || 1),
-        side: chartFillSide(item.fill),
-      })),
-      events: [],
-      last: source.at(-1)?.price || price,
-      closeLabel: formatDate(market.close_at || market.closeAt || market.expected_resolution_at),
-    }
-  }, [market, marketFills, price])
-
   return (
     <article className="featured-market-card">
       <div className="featured-market-head">
@@ -2015,7 +1979,7 @@ function FeaturedMarketCard({ market, fills, marketPrices, onOpen, nav }) {
           </div>
         </div>
         <div className="featured-market-chart">
-          <MidPriceChart key={market.ticker} getData={getData} initialRange="1D" height={242} />
+          <ProbabilityChart key={market.ticker} market={market} markets={markets} prices={marketPrices} getPublic={getPublic} />
         </div>
       </div>
       <div className="featured-market-foot">
@@ -2042,7 +2006,7 @@ function sortSectionMarkets(markets, fills, sort) {
   return [...markets].sort((a, b) => (sort === 'Closing soon' ? closeAt(a) - closeAt(b) : score(b) - score(a)))
 }
 
-function SectionView({ section, markets, fills, marketPrices, onSelect, kind = 'binary' }) {
+function SectionView({ section, markets, fills, marketPrices, onSelect, kind = 'binary', getPublic }) {
   const [filter, setFilter] = useState('')
   const [sort, setSort] = useState('Trending')
   const [featuredIndex, setFeaturedIndex] = useState(0)
@@ -2092,6 +2056,8 @@ function SectionView({ section, markets, fills, marketPrices, onSelect, kind = '
             market={current}
             fills={fills}
             marketPrices={marketPrices}
+            markets={markets}
+            getPublic={getPublic}
             onOpen={() => onSelect(current.ticker)}
             nav={featured.length > 1 ? (
               <span className="featured-nav">
@@ -2657,9 +2623,6 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
   const [preset, setPreset] = useState(null)
   // The ticket's Yes/No choice also decides which side of the book is shown.
   const [outcome, setOutcome] = useState('YES')
-  // Which chart: the existing price & order-flow chart, or the probability chart. Remembered per browser.
-  const [chartMode, setChartMode] = useState(market.kind === 2 ? 'price' : 'probability')
-  const pickChartMode = setChartMode
   const pick = (next) => {
     setPreset({ ...next, key: Date.now() })
     document.querySelector('#trade-ticket')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -2688,13 +2651,9 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
 
         <MarketInfoStrip market={market} />
 
-        <div className="chart-mode-toggle" role="tablist" aria-label="Chart">
-          <button type="button" role="tab" aria-selected={chartMode === 'price'} className={chartMode === 'price' ? 'active' : ''} onClick={() => pickChartMode('price')}>Price &amp; order flow</button>
-          <button type="button" role="tab" aria-selected={chartMode === 'probability'} className={chartMode === 'probability' ? 'active' : ''} onClick={() => pickChartMode('probability')}>Probability</button>
-        </div>
-        {chartMode === 'probability'
-          ? <section className="binary-chart-shell"><ProbabilityChart market={market} markets={watchlist} prices={marketPrices} getPublic={getPublic} /></section>
-          : <PriceFlowChart key={market.ticker} market={market} markets={watchlist} fills={fills} bestBid={bestBid} bestAsk={bestAsk} getPublic={getPublic} />}
+        {market.kind === 2
+          ? <PriceFlowChart key={market.ticker} market={market} markets={watchlist} fills={fills} bestBid={bestBid} bestAsk={bestAsk} getPublic={getPublic} />
+          : <section className="binary-chart-shell"><ProbabilityChart market={market} markets={watchlist} prices={marketPrices} getPublic={getPublic} /></section>}
 
         <EventLadder market={market} markets={watchlist} prices={marketPrices} onSelect={onSelect} />
 
@@ -2727,13 +2686,6 @@ function MarketDetail({ market, watchlist, marketPrices, getPublic, onSelect, or
       </aside>
     </main>
   )
-}
-
-function chartFillSide(fill) {
-  const value = fill?.side ?? fill?.aggressor_side ?? fill?.aggressorSide ?? fill?.taker_side ?? fill?.takerSide
-  if (value === 1 || String(value).toUpperCase() === 'YES') return 'yes'
-  if (value === 2 || String(value).toUpperCase() === 'NO') return 'no'
-  return 'yes'
 }
 
 function FutureDetail({ market, watchlist, watchlistFills, onSelect, orderbook, fills, position, authed, busy, onBack, onTrade, pinnedTickers, onTogglePin, account }) {
@@ -4286,17 +4238,6 @@ function formatTime(value) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '--'
   return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-}
-
-function fillTimestamp(fill, index, total, now = Date.now()) {
-  const raw = fill?.ts || fill?.timestamp || fill?.created_at || fill?.createdAt
-  if (raw && typeof raw === 'object' && raw.seconds != null) {
-    return Number(raw.seconds) * 1000 + Math.round(Number(raw.nanos || 0) / 1e6)
-  }
-  const numeric = Number(raw)
-  if (Number.isFinite(numeric) && numeric > 0) return numeric < 1e12 ? numeric * 1000 : numeric
-  const parsed = raw ? Date.parse(raw) : NaN
-  return Number.isFinite(parsed) ? parsed : now - (total - index) * 3600000
 }
 
 function marketSettlement(market) {
