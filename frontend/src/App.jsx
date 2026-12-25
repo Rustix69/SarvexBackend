@@ -165,7 +165,6 @@ function App() {
   const [futures, setFutures] = useState([])
   const [selectedTicker, setSelectedTicker] = useState(() => tickerFromPath(window.location.pathname))
   const [searchQuery, setSearchQuery] = useState('')
-  const orderbook = useLiveOrderBook(selectedTicker, api)
   const [fills, setFills] = useState([])
   const [balance, setBalance] = useState(null)
   const [positions, setPositions] = useState([])
@@ -402,6 +401,7 @@ function App() {
   }, [api])
 
   // Public reads for the probability chart (candles, events, results); separate from the fill cursor.
+  const orderbook = useLiveOrderBook(selectedTicker, api)
   const getPublic = useCallback((path) => api(path, { auth: false }), [api])
 
   const refreshPublic = useCallback(async ({ refreshMarkets = false } = {}) => {
