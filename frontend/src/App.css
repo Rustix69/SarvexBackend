@@ -3273,3 +3273,4 @@ button.mirror-cell:hover { background: #141414; }
 .market-list .bml-row:focus-visible, .market-list .sml-row:focus-visible { outline: 2px solid #6d5ce8; outline-offset: -2px; }
 .bml-head, .sml-head { padding-top: 6px; }
 .market-list .bml-row, .market-list .sml-row { min-height: 54px; }
+.portfolio-account-strip { grid-template-columns: 116px repeat(6, minmax(0, 1fr)) 72px; }

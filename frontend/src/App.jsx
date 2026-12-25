@@ -3315,7 +3315,6 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
   const held = balance?.held_micro_usdc ?? balance?.heldMicroUsdc
   const total = balance?.total_micro_usdc ?? balance?.totalMicroUsdc ?? Number(cash || 0) + Number(held || 0)
   const openPositions = positions.filter((position) => positionQty(position) !== 0)
-  const livePnl = positions.reduce((total, position) => total + livePnlMicro(position, marketPrices[position.ticker] || 0, marketByTicker[position.ticker]), 0)
   const realizedPnl = positions.reduce((total, position) => total + Number(position.realized_pnl_micro_usdc ?? position.realizedPnlMicroUsdc ?? 0), 0)
   const openValue = openPositions.reduce((total, position) => total + positionValueMicro(position, marketPrices[position.ticker] || 0, marketByTicker[position.ticker]), 0)
   const resolvedPositions = positions.filter((position) => Number(position.realized_pnl_micro_usdc ?? position.realizedPnlMicroUsdc ?? 0) !== 0)
@@ -3350,6 +3349,8 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
     change: openRows.reduce((sum, row) => sum + row.changeMicro, 0),
     ifRight: openRows.reduce((sum, row) => sum + row.ifRightMicro, 0),
   }
+  // Total P&L = profit already locked in (closed and settled) + the open positions' change since bought.
+  const totalPnl = realizedPnl + totals.change
 
   return (
     <main className="portfolio-page">
@@ -3367,6 +3368,7 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
         <PortfolioAccountMetric label="Value now" value={authed ? formatUSDC(totals.value) : '--'} />
         <PortfolioAccountMetric label="Paid" value={authed ? formatUSDC(totals.paid) : '--'} />
         <PortfolioAccountMetric label="Change since bought" value={authed ? formatSignedUSDC(totals.change) : '--'} tone={pnlClassName(totals.change)} />
+        <PortfolioAccountMetric label="Total P&L" value={authed ? formatSignedUSDC(totalPnl) : '--'} tone={pnlClassName(totalPnl)} />
         <PortfolioAccountMetric label="If every one is right" value={authed ? formatUSDC(totals.ifRight) : '--'} />
         <div className="portfolio-account-tools"><button type="button" title="Refresh portfolio" onClick={onRefresh}><RefreshCw size={15} /></button><button type="button" title="Add demo funds" onClick={onDeposit} disabled={!authed || busy}><Gift size={15} /></button></div>
       </section>
@@ -3374,9 +3376,10 @@ function PortfolioPage({ balance, authed, busy, positions, orders, history, marg
       <section className="portfolio-workspace">
         <aside className="portfolio-metrics-rail">
           <div className="workspace-title">Metrics</div>
-          <div className="portfolio-winrate"><strong>{authed ? winRate : '--'}</strong><span>Win Rate</span><em>{authed ? formatSignedUSDC(livePnl) : '--'} <small>Live PnL</small></em></div>
+          <div className="portfolio-winrate"><strong>{authed ? winRate : '--'}</strong><span>Win Rate</span><em>{authed ? formatSignedUSDC(totalPnl) : '--'} <small>Total PnL</small></em></div>
+          <PortfolioRailMetric label="Total PnL" value={authed ? formatSignedUSDC(totalPnl) : '--'} tone={pnlClassName(totalPnl)} />
           <PortfolioRailMetric label="Realized PnL" value={authed ? formatSignedUSDC(realizedPnl) : '--'} tone={pnlClassName(realizedPnl)} />
-          <PortfolioRailMetric label="Unrealized PnL" value={authed ? formatSignedUSDC(livePnl) : '--'} tone={pnlClassName(livePnl)} />
+          <PortfolioRailMetric label="Unrealized PnL" value={authed ? formatSignedUSDC(totals.change) : '--'} tone={pnlClassName(totals.change)} />
           <PortfolioRailMetric label="Open Positions" value={openPositions.length} />
           <PortfolioRailMetric label="At Risk" value={authed ? formatUSDC(held) : '--'} />
           <PortfolioRailMetric label="Open Value" value={authed ? formatUSDC(openValue) : '--'} />
