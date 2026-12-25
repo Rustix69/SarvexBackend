@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  LayoutGrid,
   List as ListIcon,
   Clock3,
   Copy,
@@ -38,7 +39,8 @@ import PriceFlowChart from './PriceFlowChart'
 import { buildKlineBars, futureMeta, futureConfigurationIssue, futureLimitPriceIssue, parseFutureInput } from './futures'
 import MatrixBackdrop from './vendor/MatrixBackdrop'
 import { BinaryCard } from './vendor/binary-cards/BinaryMarkets'
-import { BINARY_CSS } from './vendor/binary-cards/binary-core'
+import { BINARY_CSS, binaryView } from './vendor/binary-cards/binary-core'
+import { LIST_CSS, settleText } from './vendor/futures-cards/cards-core'
 import { CARD_CSS } from './vendor/futures-cards/cards-core'
 import TradingApiPage from './TradingApiPage'
 import CliPage from './CliPage'
@@ -1853,9 +1855,103 @@ function RequestsPage({ api, authed, onLogin, onSelect, onBack, onOpenVotes }) {
   )
 }
 
+const MARKET_VIEW_KEY = 'sarvaex.markets.view'
+
+// Cards or list for the market pages; remembered between visits.
+function useMarketView() {
+  const [view, setView] = useState(() => {
+    try { return localStorage.getItem(MARKET_VIEW_KEY) === 'list' ? 'list' : 'card' } catch { return 'card' }
+  })
+  const choose = useCallback((next) => {
+    setView(next)
+    try { localStorage.setItem(MARKET_VIEW_KEY, next) } catch { /* private mode */ }
+  }, [])
+  return [view, choose]
+}
+
+function ViewToggle({ view, onChange }) {
+  return (
+    <div className="view-bar">
+      <div className="view-toggle" role="group" aria-label="Market layout">
+        <button type="button" className={view === 'card' ? 'active' : ''} aria-pressed={view === 'card'} onClick={() => onChange('card')}><LayoutGrid size={14} /> Cards</button>
+        <button type="button" className={view === 'list' ? 'active' : ''} aria-pressed={view === 'list'} onClick={() => onChange('list')}><ListIcon size={14} /> List</button>
+      </div>
+    </div>
+  )
+}
+
+// One set of markets as cards or as list rows (same click target either way).
+function MarketCollection({ view, markets, fills, marketPrices, section, onSelect, kind = 'binary', gridClass = 'market-grid' }) {
+  const CardForKind = kind === 'future' ? FutureCard : MarketCard
+  if (view !== 'list') {
+    return (
+      <div className={gridClass}>
+        {markets.map((market, index) => (
+          <CardForKind key={market.ticker} market={market} fills={fills} marketPrices={marketPrices} index={index} section={section} onClick={() => onSelect(market.ticker)} />
+        ))}
+      </div>
+    )
+  }
+  if (kind === 'future') {
+    return (
+      <div className="sml market-list">
+        <div className="sml-head" aria-hidden="true"><span>Future</span><span>Last price</span><span /><span>Range</span><span>Settles</span></div>
+        {markets.map((market) => <FutureRow key={market.ticker} market={market} fills={fills} marketPrices={marketPrices} onClick={() => onSelect(market.ticker)} />)}
+      </div>
+    )
+  }
+  return (
+    <div className="bml market-list">
+      <div className="bml-head" aria-hidden="true"><span>Market</span><span>Chance</span><span /><span>Buy</span><span>Settles</span></div>
+      {markets.map((market) => <BinaryRow key={market.ticker} market={market} fills={fills} marketPrices={marketPrices} onClick={() => onSelect(market.ticker)} />)}
+    </div>
+  )
+}
+
+function BinaryRow({ market, fills, marketPrices, onClick }) {
+  const price = Math.max(1, Math.min(99, Math.round(Number(marketPrices[market.ticker] || impliedPrice(market, fills)))))
+  const view = binaryView({ yes: price, change: 0, settle: marketSettlement(market), traded: !market.catalogOnly })
+  const title = cardMarketTitle(market)
+  return (
+    <div className="bml-row" role="button" tabIndex="0" onClick={onClick} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onClick() } }}>
+      <span className="bml-q" title={title}>{title}</span>
+      <div className="bml-odds">
+        {view.traded
+          ? <><b>{view.odds}</b><div className="bm-bar" aria-hidden="true"><i style={{ width: `${view.width}%` }} /></div></>
+          : <span className="bm-lbl">No trades yet</span>}
+      </div>
+      <span className="bm-chg flat" />
+      <div className="bml-btns">
+        <button type="button" className="bm-btn yes" onClick={(event) => { event.stopPropagation(); onClick() }}>Yes<span>{price}¢</span></button>
+        <button type="button" className="bm-btn no" onClick={(event) => { event.stopPropagation(); onClick() }}>No<span>{100 - price}¢</span></button>
+      </div>
+      <span className={`bml-exp${view.st.soon ? ' bm-soon' : ''}`}>{view.st.text}</span>
+    </div>
+  )
+}
+
+function FutureRow({ market, fills, marketPrices, onClick }) {
+  const price = marketPrices[market.ticker] || impliedPrice(market, fills)
+  const min = Number(market.min_price_ticks ?? market.minPriceTicks ?? 0)
+  const max = Number(market.max_price_ticks ?? market.maxPriceTicks ?? Math.max(price, 1))
+  const pos = max > min ? Math.max(0, Math.min(100, ((price - min) / (max - min)) * 100)) : 50
+  const closes = epochSeconds(market.close_at || market.closeAt || market.expected_resolution_at)
+  const st = closes ? settleText(new Date(closes * 1000).toISOString()) : { text: 'Open', soon: false }
+  return (
+    <div className="sml-row" role="button" tabIndex="0" onClick={onClick} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onClick() } }}>
+      <div className="sml-name"><b>{cardMarketTitle(market)}</b><small>{market.ticker}</small></div>
+      <div className="sml-val">{formatFuturePrice(market, price)}</div>
+      <div className="sml-chg" />
+      <div className="sml-range"><span>{formatFuturePrice(market, min)}</span><div className="sml-bar"><u style={{ width: `${pos}%` }} /><i style={{ left: `${pos}%` }} /></div><span>{formatFuturePrice(market, max)}</span></div>
+      <div className={`sml-exp${st.soon ? ' soon' : ''}`}>{st.text}</div>
+    </div>
+  )
+}
+
 function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, searchQuery, api, authed, onLogin, onOpenRequests }) {
   const getPublic = useCallback((path) => api(path, { auth: false }), [api])
   const [section, setSection] = useState('Trending')
+  const [view, setView] = useMarketView()
   const onOpenSection = setSection
   const filteredMarkets = markets.filter((market) => marketMatchesSearch(market, searchQuery))
   const rows = section === 'Trending'
@@ -1867,6 +1963,7 @@ function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, sear
       <nav className="category-nav" aria-label="Market categories">
         {MARKET_SECTIONS.map((item) => <button className={section === item ? 'category-link active' : 'category-link'} type="button" key={item} onClick={() => setSection(item)}>{item}</button>)}
       </nav>
+      <ViewToggle view={view} onChange={setView} />
       {section === 'Trending' ? (
         <>
           <section className="dashboard-hero">
@@ -1887,23 +1984,11 @@ function MarketDashboard({ loading, markets, fills, marketPrices, onSelect, sear
                 <small className="section-count">{group.markets.length} markets</small>
                 <button type="button" className="view-all" onClick={() => onOpenSection(group.section)}>View all →</button>
               </div>
-              <div className="market-grid">
-                {group.markets.map((market, index) => (
-                  <MarketCard
-                    key={market.ticker}
-                    market={market}
-                    fills={fills}
-                    marketPrices={marketPrices}
-                    index={index}
-                    section={section}
-                    onClick={() => onSelect(market.ticker)}
-                  />
-                ))}
-              </div>
+              <MarketCollection view={view} markets={group.markets} fills={fills} marketPrices={marketPrices} section={section} onSelect={onSelect} />
             </section>
           ))
         ) : (
-          <SectionView key={section} section={section} markets={rows} fills={fills} marketPrices={marketPrices} onSelect={onSelect} getPublic={getPublic} />
+          <SectionView key={section} section={section} markets={rows} fills={fills} marketPrices={marketPrices} onSelect={onSelect} getPublic={getPublic} view={view} />
         )
       ) : <div className="loading-panel">No markets match your search.</div>}
       <footer className="status-bar"><span><i /> Connected</span><span>{markets.filter((m) => !m.catalogOnly).length} live</span></footer>
@@ -2004,7 +2089,7 @@ function sortSectionMarkets(markets, fills, sort) {
   return [...markets].sort((a, b) => (sort === 'Closing soon' ? closeAt(a) - closeAt(b) : score(b) - score(a)))
 }
 
-function SectionView({ section, markets, fills, marketPrices, onSelect, kind = 'binary', getPublic }) {
+function SectionView({ section, markets, fills, marketPrices, onSelect, kind = 'binary', getPublic, view = 'card' }) {
   const [filter, setFilter] = useState('')
   const [sort, setSort] = useState('Trending')
   const [featuredIndex, setFeaturedIndex] = useState(0)
@@ -2026,7 +2111,6 @@ function SectionView({ section, markets, fills, marketPrices, onSelect, kind = '
   const rest = filter ? sortSectionMarkets(visible, fills, sort) : sorted.slice(featured.length)
   const pick = setFilter
   const FeaturedCard = kind === 'future' ? FeaturedFutureCard : FeaturedMarketCard
-  const CardForKind = kind === 'future' ? FutureCard : MarketCard
   const filterButton = (key, label, count) => (
     <button type="button" key={key} className={filter === key ? 'section-filter active' : 'section-filter'} onClick={() => pick(key)}>{label}{count ? <small>{count}</small> : null}</button>
   )
@@ -2068,11 +2152,7 @@ function SectionView({ section, markets, fills, marketPrices, onSelect, kind = '
         ) : null}
         {filter && !rest.length && <div className="loading-panel">No markets match this filter.</div>}
         {rest.length > 0 && (
-          <div className="market-grid section-grid">
-            {rest.map((market, index) => (
-              <CardForKind key={market.ticker} market={market} fills={fills} marketPrices={marketPrices} index={index} section={section} onClick={() => onSelect(market.ticker)} />
-            ))}
-          </div>
+          <MarketCollection view={view} kind={kind} gridClass="market-grid section-grid" markets={rest} fills={fills} marketPrices={marketPrices} section={section} onSelect={onSelect} />
         )}
       </div>
     </div>
@@ -2097,15 +2177,18 @@ function MarketCard({ market, fills, marketPrices, section, onClick }) {
 
 function FuturesDashboard({ loading, futures, fills, marketPrices, onSelect, searchQuery }) {
   const [section, setSection] = useState('Trending')
+  const [view, setView] = useMarketView()
   const onOpenSection = setSection
   const matching = futures.filter((market) => marketMatchesSearch(market, searchQuery))
   const rows = matching.filter((market) => contractSection(market) === section)
   return (
     <main className="dashboard-page">
       <style>{CARD_CSS}</style>
+      <style>{LIST_CSS}</style>
       <nav className="category-nav" aria-label="Futures categories">
         {MARKET_SECTIONS.map((item) => <button className={section === item ? 'category-link active' : 'category-link'} type="button" key={item} onClick={() => setSection(item)}>{item}</button>)}
       </nav>
+      <ViewToggle view={view} onChange={setView} />
 
       {loading ? (
         <div className="loading-panel"><Loader2 className="spin" /> Loading Sarvaex futures...</div>
@@ -2119,15 +2202,11 @@ function FuturesDashboard({ loading, futures, fills, marketPrices, onSelect, sea
                 <small className="section-count">{group.markets.length} markets</small>
                 <button type="button" className="view-all" onClick={() => onOpenSection(group.section)}>View all →</button>
               </div>
-            <div className="market-grid">
-              {group.markets.map((market, index) => (
-                <FutureCard key={market.ticker} market={market} fills={fills} marketPrices={marketPrices} index={index} onClick={() => onSelect(market.ticker)} />
-              ))}
-            </div>
+            <MarketCollection view={view} kind="future" markets={group.markets} fills={fills} marketPrices={marketPrices} section={section} onSelect={onSelect} />
           </section>
         ))
       ) : (
-        <SectionView key={section} kind="future" section={section} markets={rows} fills={fills} marketPrices={marketPrices} onSelect={onSelect} />
+        <SectionView key={section} kind="future" section={section} markets={rows} fills={fills} marketPrices={marketPrices} onSelect={onSelect} view={view} />
       )}
     </main>
   )

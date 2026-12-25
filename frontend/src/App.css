@@ -3261,3 +3261,15 @@ button.mirror-cell:hover { background: #141414; }
 .mk-px i { font-style: normal; }
 .mk-px .yes { color: #8fd0ae; }
 .mk-px .no { color: #d98a96; opacity: .85; font-size: 10.5px; }
+
+/* Cards / list switch on the market pages. */
+.view-bar { display: flex; justify-content: flex-end; max-width: 1500px; margin: 12px auto 0; padding: 0 2px; }
+.view-toggle { display: inline-flex; border: 1px solid #262626; }
+.view-toggle button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 0; background: transparent; color: #8a8a8a; font: 10px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
+.view-toggle button + button { border-left: 1px solid #262626; }
+.view-toggle button.active { background: #141414; color: #e8e8e8; }
+.market-list { margin-top: 4px; gap: 0; }
+.market-list .bml-row, .market-list .sml-row { cursor: pointer; }
+.market-list .bml-row:focus-visible, .market-list .sml-row:focus-visible { outline: 2px solid #6d5ce8; outline-offset: -2px; }
+.bml-head, .sml-head { padding-top: 6px; }
+.market-list .bml-row, .market-list .sml-row { min-height: 54px; }
